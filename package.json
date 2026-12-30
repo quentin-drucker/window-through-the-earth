@@ -1,0 +1,27 @@
+{
+  "name": "window-through-the-earth",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Point your phone at the floor and look through the planet at whatever is on the other side, right now.",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview",
+    "test": "node --test",
+    "data": "node tools/build-data.js"
+  },
+  "dependencies": {
+    "@fontsource/chonburi": "^6.0.1",
+    "@fontsource/gupter": "^6.0.0",
+    "@photostructure/tz-lookup": "^11.8.0",
+    "geomagnetism": "^0.2.0",
+    "three": "^0.188.0"
+  },
+  "devDependencies": {
+    "all-the-cities": "^3.1.0",
+    "topojson-client": "^3.1.0",
+    "vite": "^8.4.6",
+    "world-atlas": "^2.0.2"
+  }
+}

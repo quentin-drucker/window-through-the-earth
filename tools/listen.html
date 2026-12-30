@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Listening page: Window Through the Earth</title>
+<style>
+  body { font: 18px/1.5 Georgia, serif; background: #dfe9e4; color: #17323a; max-width: 44rem; margin: 2rem auto; padding: 0 1rem }
+  button { font: inherit; padding: .5rem .9rem; margin: .2rem; background: #c3d5d0; color: inherit; border: 1px solid; cursor: pointer }
+  label { display: block }
+</style>
+<h1>Listening page</h1>
+<p>Every sound here is made in code. Run <code>npm run dev</code> and open <code>/tools/listen.html</code>. Sounds vary each time.</p>
+<p id="cues"></p>
+<fieldset><legend>Where you are looking</legend>
+  <label>Place <select id="biome"><option>sea<option>city<option>forest<option>grass<option>desert<option>mountain<option>ice</select></label>
+  <label>Depth <select id="layer"><option>crust<option>upper-mantle<option>lower-mantle<option>outer-core<option selected>inner-core</select></label>
+  <label>Dip <input id="dip" type="range" min="-10" max="90" value="90"></label>
+  <label>Open <input id="open" type="range" min="0" max="1" step=".01" value="1"></label>
+  <label>Night <input id="night" type="range" min="0" max="1" step=".01" value="0"></label>
+  <label>Rain <input id="rain" type="range" min="0" max="1" step=".01" value="0"></label>
+  <label>Wind <input id="wind" type="range" min="0" max="1" step=".01" value="0"></label>
+  <label>Volume <input id="volume" type="range" min="0" max="1" step=".01" value=".6"></label>
+  <label>Mute <input id="muted" type="checkbox"></label>
+</fieldset>
+<script type="module">
+import { sound, Engine } from '../src/sound.js'
+const $ = id => document.getElementById(id)
+const read = () => ({ biome: $('biome').value, layer: $('layer').value, ...Object.fromEntries(['dip', 'open', 'night', 'rain', 'wind'].map(k => [k, +$(k).value])) })
+const cues = {
+  open: () => sound.open(), shut: () => sound.shut(), 'fall and land': () => { sound.fall(5); setTimeout(() => sound.land($('biome').value), 5000) },
+  'land only': () => sound.land($('biome').value), tick: () => sound.tick(), paper: () => sound.paper()
+}
+for (const [name, play] of Object.entries(cues)) {
+  const b = document.createElement('button')
+  b.textContent = name
+  b.onclick = () => { sound.unlock(); play() }
+  $('cues').append(b)
+}
+$('volume').oninput = e => sound.setVolume(+e.target.value)
+$('muted').onchange = e => sound.setMuted(e.target.checked)
+setInterval(() => sound.setView(read()), 100)
+window.sound = sound
+
+// For measurements: plays a script of [second, engine => ...] into an offline context, at volume 1, with setView at 10 Hz.
+window.render = async (seconds, script, view, rate = 48000) => {
+  const ctx = new OfflineAudioContext(2, seconds * rate, rate), engine = new Engine(ctx, 1)
+  let now = { dip: 90, layer: 'crust', biome: 'grass', night: 0, rain: 0, wind: 0, open: 0, ...view }
+  const names = new Set(['shaft', 'mantle', 'core', now.biome, 'night', 'rain', 'wind', ...script.map(s => s[2]).filter(Boolean)])
+  await Promise.all([...names].map(n => engine.bed(n)))
+  const steps = [...script.map(s => [s[0], () => s[1](engine, v => now = { ...now, ...v })])]
+  for (let t = 0; t < seconds - 0.1; t += 0.1) steps.push([t, () => engine.setView(now)])
+  const at = new Map()
+  for (const [t, go] of steps) { const k = Math.round(t * rate / 128) * 128 / rate; at.set(k, [...(at.get(k) || []), go]) }
+  for (const [t, list] of at) ctx.suspend(t).then(() => { list.forEach(go => go()); ctx.resume() })
+  const start = performance.now(), out = await ctx.startRendering()
+  return { out, engine, load: (performance.now() - start) / 1000 / seconds }
+}
+window.EngineClass = Engine
+</script>
+</html>
