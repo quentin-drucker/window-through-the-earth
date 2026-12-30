@@ -105,14 +105,16 @@ vec3 wall(vec3 p, vec3 d, float dist, float depth) {
   vec2 round0 = vec2(cos(a), sin(a)); float wob = (noise(round0 * 1.4 + 9.) - .5) * .06 + (noise(round0 * 4.5 + p.y * 3.) - .5) * .02;
   float band = min(depth, len - p.y); // distance from the nearer surface
   vec4 st = texture(strata, vec2(clamp(s + wob * .35 * smoothstep(0., .1, s) * smoothstep(1., .9, s) * 4.1 / len, 0., 1.), .5));
-  float heat = st.r, molten = st.b, dirt = 1. - smoothstep(-.05, .05, band - hSoil + wob * 1.6);
+  float shore = (fbm(round0 * 3.5 + p.y * 2.) - .47) * 1.5 + (noise(round0 * 17. + p.y * 9.) - .5) * .35, heat = st.r, molten = smoothstep(.3, .62, texture(strata, vec2(clamp(s + shore * .16 / max(len, 4.) * smoothstep(0., .1, s) * smoothstep(1., .9, s), 0., 1.), .5)).b), dirt = 1. - smoothstep(-.05, .05, band - hSoil + wob * 1.6);
   // Texture steps by hand, so the wrap-around of the angle leaves no seam.
   vec3 px = dFdx(p), py = dFdy(p); vec2 gx = vec2((p.x * px.z - p.z * px.x) / R, px.y), gy = vec2((p.x * py.z - p.z * py.x) / R, py.y);
   vec2 k = vec2(4. / (2. * PI), .62), t = vec2(a + p.y * .21, p.y) * k; gx.x += gx.y * .21; gy.x += gy.y * .21; gx *= k; gy *= k; // twisted, so repeats never line up into rays
   vec3 axisDir = vec3(0., 1., 0.), side = vec3(-sin(a), 0., cos(a)), inward = vec3(-cos(a), 0., -sin(a));
   float hr = textureGrad(rockRelief, t, gx, gy).b; vec2 slide = vec2(dot(d, side), dot(d, axisDir)) / max(-dot(d, inward), .3) * k * (hr - .5) * -.07; t += slide;
-  vec3 rel = mix(textureGrad(rockRelief, t, gx, gy).rgb, textureGrad(soilRelief, t, gx, gy).rgb, dirt);
-  vec3 base = mix(lin(textureGrad(rock, t, gx, gy).rgb) * vec3(1.02, .98, .95) * 1.25, lin(textureGrad(soil, t, gx, gy).rgb) * 1.1, dirt);
+  // Where one copy of the rock photo meets the next, fade to another copy laid out differently.
+  vec2 t2 = t * vec2(.75, .77) + vec2(.125, .37), edge = min(fract(t), 1. - fract(t)); float second = 1. - smoothstep(.02, .2, min(edge.x, edge.y));
+  vec3 rel = mix(mix(textureGrad(rockRelief, t, gx, gy).rgb, textureGrad(rockRelief, t2, gx, gy).rgb, second), textureGrad(soilRelief, t, gx, gy).rgb, dirt);
+  vec3 base = mix(lin(mix(textureGrad(rock, t, gx, gy).rgb, textureGrad(rock, t2, gx, gy).rgb, second)) * vec3(1.02, .98, .95) * 1.25, lin(textureGrad(soil, t, gx, gy).rgb) * 1.1, dirt);
   float beds = .86 + .22 * noise(vec2(p.y * 7. + wob * 26., 2.)) + .12 * noise(vec2(p.y * 31. + wob * 60., 5.)); base *= mix(beds, 1., dirt);
   vec3 n = normalize(inward + side * (rel.r - .5) * 2.1 + axisDir * (rel.g - .5) * 2.1);
   n = normalize(n + axisDir * .05 * sin(p.y * 74. + a) * (1. - molten)); // the drill's faint spiral
@@ -133,9 +135,13 @@ vec3 wall(vec3 p, vec3 d, float dist, float depth) {
   float pulse = .85 + .3 * noise(round0 * 1.7 + vec2(p.y * .8 - time * .12));
   vec3 stone = incandescent(min(heat + .2 * seam, .78)) * seam * 2.6 * smoothstep(.1, .4, heat) + incandescent(heat) * smoothstep(.2, .8, heat) * (.08 + 1.5 * pow(1. - rel.b, 2.2)) * (.35 + 1.1 * patch0) * pulse;
   vec2 m = vec2(cos(a) * 1.6 + sin(a) * 1.1, sin(a) * 1.6) * 1.3 + vec2(p.y * .5, p.y * 1.7); float tt = time * .07;
-  vec2 warp = vec2(fbm(m + tt), fbm(m + 5.2 - tt)); float flow = fbm(m * 1.4 + warp * 2.6 + vec2(tt, -tt * 1.7)), fine = fbm(m * 5. + warp * 6.);
-  float skin = smoothstep(.36, .7, flow + (fine - .5) * .22);
-  vec3 liquid = incandescent(clamp(heat - skin * .42 + (fine - .5) * .12, 0., 1.)) * mix(1.1, .42, skin); liquid *= mix(1., .8 + .5 * fine, smoothstep(.93, 1., heat));
+  vec2 warp = vec2(fbm(m + tt), fbm(m + 5.2 - tt)), flowAt = m * 1.5 + warp * 2.4 + vec2(tt, -tt * 1.7);
+  float swell = fbm(flowAt), ripple = fbm(flowAt * 4.2 + warp * 3.), slopeX = fbm(flowAt * 4.2 + warp * 3. + vec2(.09, .05)) - ripple, calm = smoothstep(5., 26., dist);
+  ripple = mix(ripple, .47, calm); slopeX *= 1. - calm; // no glitter in the distance
+  // Temperature varies smoothly from skin to melt; the ripples lean toward or away from the light of the hotter metal ahead.
+  float melt = clamp(heat - .02 - .62 * smoothstep(.24, .78, swell) * (1.15 - heat) * 2.2 - .3 * (ripple - .47), .16, 1.);
+  vec3 liquid = incandescent(melt) * (.62 + .9 * smoothstep(.62, .3, ripple)) * (1. + slopeX * 7.);
+  liquid += incandescent(min(heat + .1, 1.)) * pow(clamp(.5 + slopeX * 6., 0., 1.), 6.) * .7; liquid *= mix(.68, .52, through); // an exposure a camera would choose
   c = mix(c + stone, liquid, molten);
   // Glowing haze between you and the wall
   float haze = 1. - exp(-dist * mix(.045, .02, smoothstep(5., 60., len))); return mix(c, hot * .5, haze * .4 * glow);
@@ -278,7 +284,7 @@ export function createTunnel(canvas) {
       const total = layers.length ? layers.at(-1).endKm : 1;
       for (let i = 0; i < STRATA; i++) {
         const s = i / (STRATA - 1), end = Math.min(s, 1 - s), id = layers.find(l => s * total <= l.endKm + 1e-6)?.id ?? 'crust';
-        const cool = smooth(.05, .22, end), h = id === 'crust' ? .02 : HEAT[id] * cool + .02;
+        const cool = smooth(.03, .17, end), h = id === 'crust' ? .02 : HEAT[id] * cool + .02;
         goal.set([h, 0, id === 'outer-core' || id === 'inner-core' ? 1 : 0, 1], i * 4);
       }
     },
