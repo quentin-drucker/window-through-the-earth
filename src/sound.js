@@ -1,5 +1,5 @@
-// All sound is made in code: card, breath and stone in one dark shaft, every pitched part in D.
-// Long beds are rendered once, off the main thread, into seamless loops; short card sounds are made at unlock.
+// All sound is made in code: stone, moving air, heat and molten metal in one deep bore, and the weather at its far end.
+// Long beds are rendered once, off the main thread, into seamless loops; short contacts are made before the first tap.
 
 const RATE = 24000
 const LAYERS = ['crust', 'upper-mantle', 'lower-mantle', 'outer-core', 'inner-core']
@@ -48,36 +48,105 @@ function pinkNoise(seconds) {
   return out
 }
 
-// One card gesture: fibers dragging past each other (slide), then the edge seating (tap).
-function card({ slide = 0, from = 700, to = 1500, tap = 0, size = 1, flap = 0, peak = 0.4 }) {
-  const seat = slide * 0.88, n = Math.round((slide + (tap ? 0.16 : 0.03)) * RATE), out = new Float32Array(n)
-  const modes = [250, 410, 655, 930].map(f => ({
-    w: 2 * Math.PI * f / size * rnd(0.93, 1.07) / RATE, decay: rnd(0.014, 0.03) * size * Math.sqrt(250 / f), level: rnd(0.5, 1) * Math.sqrt(250 / f)
-  }))
-  let low = 0, band = 0, grain = 1, aim = 1, contact = 0, soft = 0
-  const bend = Math.log(0.5) / Math.log(peak), beat = rnd(34, 52), phase = rnd(0, 6)
+const normal = data => {
+  let peak = 1e-6
+  for (const x of data) peak = Math.max(peak, Math.abs(x))
+  for (let i = 0; i < data.length; i++) data[i] /= peak
+  return data
+}
+
+// One contact: damped modes [Hz, decay s, level] plus a burst of dulled noise.
+function hit(modes, { grit = 0, gritTime = 0.01, dull = 0.3, attack = 0.002, sink = 0 } = {}) {
+  const longest = Math.max(gritTime, ...modes.map(m => m[1])), n = Math.round((longest * 4.5 + attack) * RATE), out = new Float32Array(n)
+  const parts = modes.map(([f, decay, level]) => ({ w: 2 * Math.PI * f * rnd(0.93, 1.07) / RATE, decay, level: level * rnd(0.6, 1), phase: 0 }))
+  let a = 0, b = 0
   for (let i = 0; i < n; i++) {
-    const t = i / RATE, w = Math.random() * 2 - 1
-    if (slide && t < slide) {
-      const u = t / slide, f = 2 * Math.sin(Math.PI * from * (to / from) ** u / RATE)
-      low += f * band
-      band += f * (w - low - 1.3 * band)
-      if (i % 130 === 0) aim = rnd(0.35, 1)
-      grain += (aim - grain) * 0.02
-      const swell = Math.sin(Math.PI * u ** bend) ** 2
-      out[i] += band * swell * grain * (1 - flap * (0.5 + 0.5 * Math.sin(phase + 2 * Math.PI * beat * t))) * 0.55
+    const t = i / RATE
+    a += (Math.random() * 2 - 1 - a) * dull
+    b += (a - b) * dull
+    let x = b * grit * Math.exp(-t / gritTime)
+    for (const m of parts) {
+      m.phase += m.w * (1 + sink * Math.exp(-t / 0.03))
+      x += Math.sin(m.phase) * Math.exp(-t / m.decay) * m.level
     }
-    const s = t - seat
-    if (tap && s >= 0) {
-      const rise = Math.min(1, s / 0.002), close = Math.min(1, (n - i) / 240)
-      contact += (w - contact) * 0.3
-      soft += (contact - soft) * 0.3
-      let x = soft * Math.exp(-s / 0.012) * 0.9
-      for (const m of modes) x += Math.sin(m.w * s * RATE) * Math.exp(-s / m.decay) * m.level * 0.22
-      out[i] += x * tap * rise * close
-    }
+    out[i] = x * Math.min(1, t / attack) * Math.min(1, (n - i) / 200)
   }
-  return toBuffer([out])
+  return normal(out)
+}
+
+// Stone dragged on stone: thousands of uneven grain contacts ringing the block, never a steady pitch.
+function grind(seconds) {
+  const n = Math.round((seconds + 0.08) * RATE), out = new Float32Array(n)
+  const block = [170, 290, 460, 720, 1080, 1620].map(f => {
+    const r = Math.exp(-1 / (rnd(0.0012, 0.0028) * RATE)), w = 2 * Math.PI * f / RATE
+    return { w, r, a: 0, b: r * r, gain: Math.sin(w) * Math.sqrt(400 / f), y: 0, z: 0 }
+  })
+  let slip = 0.5, aim = 0.5, dust = 0
+  for (let i = 0; i < n; i++) {
+    const t = i / RATE, u = Math.min(1, t / seconds), press = Math.min(1, t / 0.05) * (1 - u) ** 0.5
+    if (i % 700 === 0) {
+      aim = rnd(0.15, 1)
+      for (const m of block) m.a = 2 * m.r * Math.cos(m.w * rnd(0.8, 1.25))
+    }
+    slip += (aim - slip) * 0.004
+    dust += (Math.random() * 2 - 1 - dust) * 0.22
+    const x = (Math.random() < 700 * slip / RATE ? (Math.random() * 2 - 1) * (0.2 + 2 * Math.random() ** 5) : 0) + dust * 0.05 * slip
+    let sum = dust * 0.12 * slip
+    for (const m of block) {
+      const y = x * m.gain + m.a * m.y - m.b * m.z
+      m.z = m.y; m.y = y; sum += y
+    }
+    out[i] = sum * press
+  }
+  return normal(out)
+}
+
+// A rock face going by: a smooth swell of displaced air that drops in pitch as it passes.
+function wall(seconds, from, to) {
+  const n = Math.round(seconds * RATE), out = new Float32Array(n)
+  let low = 0, band = 0
+  for (let i = 0; i < n; i++) {
+    const u = i / n, f = 2 * Math.sin(Math.PI * from * (to / from) ** (1 / (1 + Math.exp(-14 * (u - 0.4)))) / RATE)
+    low += f * band
+    band += f * (Math.random() * 2 - 1 - low - 0.9 * band)
+    out[i] = (band + 0.5 * low) * Math.sin(Math.PI * u ** 0.756) ** 3
+  }
+  return normal(out)
+}
+
+// A bubble closing on water: short, rounded, rising a little.
+function plip() {
+  const f = rnd(520, 1500), decay = 9 / f * rnd(1, 2), n = Math.round(decay * 6 * RATE)
+  let phase = 0
+  return normal(Float32Array.from({ length: n }, (_, i) => {
+    const t = i / RATE
+    phase += 2 * Math.PI * f * (1 + 0.3 * t / decay) / RATE
+    return Math.sin(phase) * Math.exp(-t / decay) * Math.min(1, t / 0.0015)
+  }))
+}
+
+// A smooth random curve from 0 to 1, repeating nothing: gusts, swells, showers.
+function drift(seconds, every, skew = 1) {
+  const points = Array.from({ length: Math.ceil(seconds / every) + 3 }, () => Math.random() ** skew)
+  return t => {
+    const x = Math.max(0, t) / every, i = Math.min(points.length - 2, Math.floor(x)), k = (1 - Math.cos(Math.PI * (x - i))) / 2
+    return points[i] + (points[i + 1] - points[i]) * k
+  }
+}
+
+// Separate small events scattered in time and space; rate(t) is events per second, force(t) their strength.
+function cloud(seconds, shapes, rate, force = () => 1, width = 0.9, rare = 4) {
+  const left = new Float32Array(Math.round(seconds * RATE)), right = new Float32Array(left.length)
+  for (let t = 0; t < seconds;) {
+    const wait = -Math.log(1 - Math.random()) / Math.max(0.01, rate(t))
+    if (wait > 0.05) { t += 0.05; continue } // look again soon, or a lull would jump over the next gust
+    t += wait
+    const shape = shapes[Math.floor(Math.random() * shapes.length)], start = Math.floor(t * RATE), end = Math.max(0, Math.min(shape.length, left.length - start))
+    const level = force(t) * (0.06 + 0.94 * Math.random() ** rare), side = (1 + rnd(-width, width)) * Math.PI / 4, l = level * Math.cos(side), r = level * Math.sin(side)
+    if (level < 0.004) continue
+    for (let i = 0; i < end; i++) { left[start + i] += shape[i] * l; right[start + i] += shape[i] * r }
+  }
+  return toBuffer([left, right])
 }
 
 function shaftResponse() {
@@ -95,145 +164,234 @@ function shaftResponse() {
   }))
 }
 
-function rainDrops(seconds) {
-  const drops = Array.from({ length: 40 }, () => {
-    const w = 2 * Math.PI * rnd(500, 2400) / RATE, decay = rnd(50, 170)
-    return Float32Array.from({ length: 700 }, (_, i) => Math.sin(w * i) * Math.exp(-i / decay) * Math.min(1, i / 12))
-  })
-  return toBuffer([0, 1].map(() => {
-    const out = new Float32Array(Math.round(seconds * RATE))
-    for (let d = 0; d < seconds * 170; d++) {
-      const start = Math.floor(Math.random() * (out.length - 700)), level = 0.05 + 0.4 * Math.random() ** 5
-      const drop = drops[Math.floor(Math.random() * drops.length)]
-      for (let i = 0; i < 700; i++) out[start + i] += drop[i] * level
-    }
-    return out
-  }))
-}
-
-// Noise, room and card takes need no audio permission, so they are made before the first tap to keep it instant.
+// Raw material needs no audio permission, so it is made before the first tap to keep that tap instant.
 let kit = null
 function material() {
   if (kit) return kit
-  const takes = (n, make) => Array.from({ length: n }, () => card(make()))
+  const many = (n, make) => Array.from({ length: n }, make)
+  const chips = many(14, () => {
+    const f = rnd(480, 1500)
+    return hit([[f, rnd(0.004, 0.012), 1], [f * 1.62, 0.005, 0.5], [f * 2.4, 0.003, 0.25]], { grit: 1.2, gritTime: 0.004, dull: 0.35, attack: 0.0008 })
+  })
+  const takes = {
+    grind: many(4, () => grind(rnd(0.42, 0.52))),
+    thud: many(4, () => hit([[68, 0.09, 0.7], [109, 0.075, 0.8], [176, 0.06, 0.9], [288, 0.042, 1], [465, 0.028, 0.9], [750, 0.018, 0.65], [1180, 0.01, 0.35]], { grit: 4, gritTime: 0.024, dull: 0.3, attack: 0.003, sink: 0.35 })),
+    chip: chips,
+    wall: many(8, () => wall(rnd(0.26, 0.34), rnd(900, 1250), rnd(300, 420))),
+    // A ball dropping into its notch, and the dial taking the load a few milliseconds later.
+    tick: many(6, () => {
+      const one = hit([[430, 0.007, 0.7], [1180, 0.005, 1], [1910, 0.0035, 0.5]], { grit: 0.7, gritTime: 0.002, dull: 0.4, attack: 0.0007 })
+      const two = hit([[330, 0.009, 1], [870, 0.005, 0.6]], { grit: 0.5, gritTime: 0.003, attack: 0.001 }), at = Math.round(rnd(0.007, 0.011) * RATE)
+      const out = new Float32Array(at + two.length)
+      one.forEach((x, i) => { if (i < out.length) out[i] += x * 0.7 })
+      two.forEach((x, i) => { out[at + i] += x * 0.6 })
+      return normal(out)
+    }),
+    press: many(5, () => {
+      const down = hit([[190, 0.016, 0.6], [340, 0.014, 1], [610, 0.009, 0.8]], { grit: 2.4, gritTime: 0.012, dull: 0.2, attack: 0.004 })
+      const up = hit([[260, 0.012, 0.8], [620, 0.008, 0.6]], { grit: 1, gritTime: 0.006, dull: 0.25, attack: 0.002 }), at = Math.round(rnd(0.065, 0.08) * RATE)
+      const out = new Float32Array(at + up.length)
+      down.forEach((x, i) => { if (i < out.length) out[i] += x * Math.min(1, (out.length - i) / 200) })
+      up.forEach((x, i) => { out[at + i] += x * 0.28 })
+      return normal(out)
+    })
+  }
   return kit = {
     noise: seamless([pinkNoise(6), pinkNoise(6)], 0.5, 0.2),
     room: shaftResponse(),
-    cards: {
-      slide: takes(6, () => ({ slide: rnd(0.13, 0.19), from: rnd(520, 700), to: rnd(1200, 1600), tap: 0.75, size: rnd(0.9, 1.25) })),
-      back: takes(5, () => ({ slide: rnd(0.09, 0.13), from: rnd(1300, 1600), to: rnd(600, 750), tap: 0.8, size: rnd(0.95, 1.3) })),
-      whip: takes(8, () => ({ slide: rnd(0.13, 0.17), from: rnd(1500, 2000), to: rnd(420, 560), flap: rnd(0.3, 0.6), peak: 0.22 })),
-      tick: takes(6, () => ({ slide: 0.012, from: 900, to: 1300, tap: 0.8, size: rnd(0.62, 0.8) })),
-      paper: takes(5, () => ({ slide: rnd(0.07, 0.11), from: rnd(800, 1000), to: rnd(1500, 1900), tap: 0.6, size: rnd(0.75, 0.95) }))
-    }
+    takes: Object.fromEntries(Object.entries(takes).map(([name, list]) => [name, list.map(data => toBuffer([data]))])),
+    chips,
+    plips: many(40, plip),
+    patter: many(40, () => hit([[rnd(600, 2100), rnd(0.0015, 0.004), 0.7]], { grit: 2, gritTime: rnd(0.0015, 0.005), dull: rnd(0.25, 0.6), attack: 0.0006 })),
+    leaves: many(50, () => hit([], { grit: 1, gritTime: rnd(0.003, 0.014), dull: rnd(0.35, 0.75), attack: rnd(0.001, 0.006) }))
   }
 }
 if (typeof document !== 'undefined') setTimeout(() => { try { material() } catch { /* no Web Audio here */ } }, 600)
 
 // ---------- beds, built from native nodes in an OfflineAudioContext ----------
 
-// Each recipe gets a small kit: hiss(...filters) is noise through filters and returns its gain node.
-const TRIM = { sea: 0.6, city: 1.3, forest: 0.6, grass: 0.62, desert: 0.7, mountain: 0.95, ice: 0.75, night: 0.5, rain: 0.65, wind: 0.75 }
+const TRIM = { shaft: 0.7, sea: 0.75, city: 1.1, forest: 0.6, grass: 0.62, desert: 0.75, mountain: 1, ice: 0.75, night: 0.42, rain: 0.6, wind: 0.7 }
+// Each recipe gets a small kit: hiss(...filters) is noise and cloud(...) is separate events; both return a gain node to shape.
 const BEDS = {
-  shaft: [17, k => {
-    k.wander(k.hiss(['lowpass', 170, 0.5]).gain, 0.5, 0.9, 3)
-    k.bank([73.4, 110, 146.8], 9, 1.1)
-    k.wander(k.hiss(['bandpass', 290, 1.2]).gain, 0.1, 0.32, 2.5)
-  }],
-  mantle: [19, k => {
-    k.bank([73.4, 110, 146.8, 185, 220, 293.7], 24, 1.6)
-    k.wander(k.hiss(['lowpass', 260, 0.5]).gain, 0.15, 0.35, 3)
-  }],
-  core: [23, k => {
-    k.bank([110, 146.8, 220, 277.2, 293.7, 370, 440, 554.4], 34, 1.8)
-    k.wander(k.hiss(['bandpass', 420, 0.8]).gain, 0.06, 0.16, 2)
-  }],
-  sea: [22, k => {
-    k.wander(k.hiss(['lowpass', 420, 0.4]).gain, 0.25, 0.4, 2)
-    for (const base of [0.8, 7.6, 15.2]) {
-      const start = base + rnd(0, 1), crest = start + rnd(2.2, 3), end = crest + rnd(3.4, 4.4), side = rnd(-0.5, 0.5), force = rnd(0.7, 1)
-      const body = k.hiss(['lowpass', 300, 0.4], ['highpass', 90, 0.5]), foam = k.hiss(['highpass', 1300, 0.4], ['lowpass', 4200, 0.4])
-      k.path(body.filters[0].frequency, [[start, 280], [crest, 1500], [end, 320]], true)
-      k.path(body.gain, [[start, 0], [crest - 0.7, 0.4 * force], [crest, force], [crest + 1, 0.5 * force], [end, 0]])
-      k.path(foam.gain, [[crest - 0.5, 0], [crest + 0.35, 0.5 * force], [crest + 1.6, 0.26 * force], [end + 0.8, 0]])
-      k.pan(body, side)
-      k.pan(foam, -side)
+  // Cold air moving in a bore, and now and then a pebble far below.
+  shaft: [23, k => {
+    const draft = k.drift(2.6)
+    k.follow(k.hiss(['lowpass', 170, 0.5]).gain, draft, 0.16, 0.3)
+    for (const [f, q, side] of [[430, 2.5, -0.4], [760, 2.2, 0.35], [1250, 1.6, 0]]) {
+      const air = k.hiss(['bandpass', f, q])
+      k.follow(air.filters[0].frequency, draft, f * 0.88, f * 1.14)
+      k.follow(air.gain, k.drift(1.7), 0.17, 0.6)
+      k.pan(air, side)
+    }
+    for (const base of [3, 11, 17.5]) {
+      let t = base + rnd(0, 3), gap = rnd(0.16, 0.3), level = rnd(0.1, 0.2)
+      const side = rnd(-0.6, 0.6)
+      for (let i = 0; i < 5; i++) { k.put(k.pick('chip'), t, level, { rate: rnd(0.6, 0.85), pan: side, tone: 1500 }); t += gap; gap *= rnd(0.6, 0.85); level *= 0.62 }
     }
   }],
-  city: [23, k => {
-    k.wander(k.hiss(['lowpass', 210, 0.4]).gain, 0.6, 0.85, 3)
-    k.wander(k.hiss(['bandpass', 340, 0.7]).gain, 0.22, 0.45, 2.5)
-    for (const base of [1, 6, 11.5, 16.5]) {
-      const start = base + rnd(0, 1.5), way = Math.random() < 0.5 ? -0.8 : 0.8, pass = k.hiss(['bandpass', 560, 0.9])
-      k.path(pass.filters[0].frequency, [[start, 640], [start + 5, 430]], true)
-      k.path(pass.gain, [[start, 0], [start + 2.4, rnd(0.3, 0.6)], [start + 5, 0]])
-      k.pan(pass, -way, [start, start + 5, way])
+  // Heat: a low body that never sits still, and rock cracking slowly as it is worked.
+  mantle: [21, k => {
+    k.follow(k.hiss(['lowpass', 150, 0.6]).gain, k.drift(0.35), 0.35, 1, 0.08)
+    for (const [f, side] of [[270, -0.4], [520, 0.4], [940, 0]]) {
+      const roil = k.hiss(['bandpass', f, 1.1])
+      k.follow(roil.gain, k.drift(0.28, 1.6), 0.08, 0.75, 0.08)
+      k.pan(roil, side)
+    }
+    const heat = k.drift(1.4, 2)
+    k.cloud(k.chips, t => 1.5 + 16 * heat(t), () => 0.3, 0.8, 5, ['lowpass', 1900, 0.4])
+    for (let t = 2; t < k.length; t += rnd(2.5, 5)) k.put(k.pick('thud'), t, rnd(0.25, 0.5), { rate: rnd(0.8, 1.4), pan: rnd(-0.6, 0.6), tone: 900 })
+  }],
+  // Molten metal: slow, heavy surges with a dull metallic sheen that opens as each one rolls over.
+  core: [26, k => {
+    const surge = k.drift(2.3, 1.4), answer = k.drift(3.1, 1.4)
+    k.follow(k.hiss(['lowpass', 130, 0.7]).gain, surge, 0.35, 1)
+    for (const [curve, side] of [[surge, -0.45], [answer, 0.45]]) {
+      const mass = k.hiss(['lowpass', 300, 1.1])
+      k.follow(mass.filters[0].frequency, curve, 210, 720)
+      k.follow(mass.gain, curve, 0.2, 0.75)
+      k.pan(mass, side)
+      const roll = k.hiss(['bandpass', 600, 2.2])
+      k.follow(roll.filters[0].frequency, curve, 380, 1150)
+      k.follow(roll.gain, curve, 0.1, 0.8)
+      k.pan(roll, side * 0.6)
+      for (const f of [431, 610, 870, 1230]) {
+        const sheen = k.hiss(['bandpass', f * rnd(0.95, 1.05), 7])
+        k.follow(sheen.filters[0].detune, k.drift(1.1), -320, 320)
+        k.follow(sheen.gain, t => curve(t) * 0.7, 0.05, 0.9)
+        k.pan(sheen, -side)
+      }
     }
   }],
-  forest: [19, k => {
-    for (const side of [-0.6, 0.1, 0.7]) {
-      const leaves = k.hiss(['highpass', rnd(650, 900), 0.4], ['lowpass', rnd(2600, 3800), 0.4])
-      k.wander(leaves.gain, 0.25, 1, 0.09)
-      const gust = k.gain()
-      k.wander(gust.gain, 0.12, 1, 1.9)
-      k.pan(leaves, side, null, gust)
+  // The molten middle at full speed: only the fall uses it.
+  roar: [8, k => {
+    const press = k.c.createWaveShaper(), bus = k.gain()
+    press.curve = Float32Array.from({ length: 1025 }, (_, i) => Math.tanh((i / 512 - 1) * 2.2))
+    bus.connect(press).connect(k.c.destination)
+    for (const [f, q, level, side] of [[75, 0.8, 1.5, 0], [150, 0.8, 1.3, -0.3], [300, 0.8, 1.1, 0.4], [560, 0.8, 1, -0.5], [980, 0.8, 0.8, 0.5]]) {
+      const part = k.hiss(['bandpass', f, q])
+      k.follow(part.gain, k.drift(0.09, 1.3), 0.25 * level, level, 0.04)
+      k.pan(part, side, null, bus)
     }
-    k.wander(k.hiss(['bandpass', 260, 0.7]).gain, 0.15, 0.5, 2.2)
   }],
-  grass: [21, k => {
-    for (const side of [-0.5, 0.5]) {
-      const blades = k.hiss(['bandpass', 1500, 0.45], ['lowpass', 3600, 0.4])
-      k.wander(blades.filters[0].frequency, 1000, 2100, 1.3)
-      k.wander(blades.gain, 0.12, 0.7, 1.1)
-      k.pan(blades, side)
+  // Each wave is its own event: swell, a crest that breaks in several places, then foam running back as bubbles.
+  sea: [31, k => {
+    k.follow(k.hiss(['lowpass', 260, 0.5]).gain, k.drift(1.9), 0.2, 0.42)
+    const far = k.hiss(['bandpass', 520, 0.6])
+    k.follow(far.gain, k.drift(2.7, 2), 0.02, 0.22)
+    k.pan(far, 0.5)
+    const foam = []
+    for (const [base, size] of [[0.5, 0.75], [6.8, 1], [14.6, 0.5], [18.9, 0.95], [26.2, 0.65]]) {
+      const start = base + rnd(0, 1.4), crest = start + rnd(1.9, 2.9), side = rnd(-0.5, 0.5), force = size * rnd(0.85, 1.1)
+      const swell = k.burst(start, crest + 2.6, ['lowpass', 200, 0.5])
+      k.path(swell.filters[0].frequency, [[start, 180], [crest, 620], [crest + 2.5, 200]], true)
+      k.path(swell.gain, [[start, 0], [crest - 0.5, 0.45 * force], [crest + 0.2, 0.9 * force], [crest + 2.6, 0]])
+      k.pan(swell, side * 0.5)
+      for (let i = 0, t = crest - 0.5; i < 9; i++, t += rnd(0.08, 0.3)) {
+        const top = force * rnd(0.25, 0.7) * Math.min(1, (i + 1) / 4), hold = rnd(0.6, 1.4), burst = k.burst(t, t + hold + 0.3, ['bandpass', rnd(420, 1500), 0.6])
+        k.path(burst.filters[0].frequency, [[t, burst.filters[0].frequency.value], [t + hold + 0.3, 380]], true)
+        k.path(burst.gain, [[t, 0], [t + rnd(0.14, 0.28), top], [t + hold * 0.5, top * 0.35], [t + hold + 0.3, 0]])
+        k.pan(burst, side + rnd(-0.45, 0.45))
+      }
+      foam.push(t => t < crest ? 0 : force * Math.min(1, (t - crest) / 0.5) * Math.exp(-(t - crest) / 1.5))
     }
-    k.wander(k.hiss(['bandpass', 300, 0.7]).gain, 0.25, 0.6, 2.2)
+    const wet = t => foam.reduce((sum, f) => sum + f(t), 0)
+    k.cloud([...k.patter, ...k.plips], t => 1400 * wet(t), t => 0.35 * Math.sqrt(wet(t)), 0.9, 3, ['lowpass', 3400, 0.4])
+    k.cloud(k.plips, t => 14 * wet(t), t => 0.5 * wet(t), 0.7, 3, ['lowpass', 2200, 0.4])
   }],
-  desert: [23, k => k.wind(420, 900, 2.2, 0.35)],
-  mountain: [21, k => k.wind(210, 480, 1.7, 0.9)],
-  ice: [23, k => k.wind(700, 1350, 1.9, 0.5)],
-  wind: [19, k => k.wind(260, 640, 1.1, 0.7)],
-  night: [17, k => {
-    for (let voice = 0; voice < 9; voice++) {
-      const f = rnd(2350, 3150), osc = k.c.createOscillator(), gain = k.gain(), near = rnd(0.25, 1), pause = rnd(0.55, 1.2), pulses = 2 + voice % 3
+  // Streets a few blocks away: single cars of different size and speed, and now and then a dull bump.
+  city: [29, k => {
+    k.follow(k.hiss(['lowpass', 190, 0.4]).gain, k.drift(2.4), 0.35, 0.6)
+    k.follow(k.hiss(['bandpass', 420, 0.8]).gain, k.drift(1.8), 0.06, 0.26)
+    for (let t = rnd(0, 1.5); t < k.length - 3;) {
+      const time = rnd(2.6, 6), near = Math.random() ** 1.5, way = Math.random() < 0.5 ? -0.9 : 0.9, f = rnd(480, 1000), top = t + time * rnd(0.42, 0.55)
+      const tire = k.burst(t, t + time, ['bandpass', f, 0.9]), motor = k.burst(t, t + time, ['bandpass', rnd(85, 150), 3])
+      k.path(tire.filters[0].frequency, [[t, f * 0.75], [top - 0.2, f * 1.25], [top + 0.5, f * 0.8], [t + time, f * 0.6]], true)
+      k.path(tire.gain, [[t, 0], [top - time * 0.16, 0.12 + 0.2 * near], [top, 0.25 + 0.65 * near], [top + time * 0.16, 0.12 + 0.2 * near], [t + time, 0]])
+      k.path(motor.gain, [[t, 0], [top, 0.4 + 0.8 * near], [t + time, 0]])
+      k.pan(tire, -way, [t, t + time, way])
+      k.pan(motor, -way, [t, t + time, way])
+      if (near > 0.45) for (const d of [0, 0.13]) k.put(k.pick('thud'), top + d, 0.18 * near, { rate: 1.5, tone: 700 })
+      t += rnd(1.6, 5.2)
+    }
+  }],
+  // Two trees, one close and one farther off, made of single leaf touches that crowd together in each gust.
+  forest: [27, k => {
+    const gust = k.drift(1.8, 1.7), flick = k.drift(0.16, 1.4)
+    const near = t => 0.14 + 0.86 * gust(t) * (0.35 + 0.65 * flick(t)), far = t => 0.2 + 0.8 * gust(t - 1.1)
+    k.pan(k.cloud(k.leaves, t => 25 + 850 * near(t) ** 1.5, t => 0.2 + 0.8 * near(t), 0.7, 5, ['highpass', 500, 0.4], ['lowpass', 3600, 0.4]), -0.25)
+    const back = k.cloud(k.leaves, t => 700 * far(t), t => 0.45 * far(t), 0.6, 2, ['bandpass', 1150, 0.5])
+    k.pan(back, 0.5)
+    k.follow(k.hiss(['bandpass', 240, 0.7]).gain, t => gust(t + 0.3), 0.05, 0.55)
+  }],
+  // Dry blades brushing: finer and lower than leaves, in long passing waves.
+  grass: [25, k => {
+    for (const [side, delay] of [[-0.6, 0], [0.1, 0.7], [0.7, 1.4]]) {
+      k.wave ??= k.drift(1.9, 1.8)
+      const wave = t => 0.14 + 0.86 * k.wave(t - delay)
+      k.pan(k.cloud(k.leaves, t => 12 + 420 * wave(t), t => 0.15 + 0.85 * wave(t), 0.3, 4, ['bandpass', rnd(1100, 1700), 0.5]), side)
+    }
+    k.follow(k.hiss(['bandpass', 280, 0.7]).gain, t => k.wave(t - 0.4), 0.08, 0.6)
+  }],
+  // Sand grains carried by the gusts.
+  desert: [27, k => {
+    const gust = k.wind(330, 900, 1.6, 0.3)
+    k.cloud(k.leaves, t => 500 * gust(t) ** 2, t => 0.3 * gust(t), 0.9, 3, ['bandpass', 2300, 0.7])
+  }],
+  mountain: [25, k => k.wind(190, 620, 1.2, 0.8)],
+  ice: [27, k => {
+    const gust = k.wind(480, 1250, 1.5, 0.45)
+    k.cloud(k.patter, t => 160 * gust(t) ** 2, t => 0.3 * gust(t), 0.9, 4, ['lowpass', 2600, 0.4])
+  }],
+  wind: [23, k => k.wind(230, 780, 0.9, 0.7)],
+  // Two crickets nearby that stop and start, a loose chorus behind them. Each keeps its own beat, as real ones do.
+  night: [29, k => {
+    for (let voice = 0; voice < 8; voice++) {
+      const close = voice < 2, f = rnd(2350, 2950), osc = k.c.createOscillator(), gain = k.gain(), beat = rnd(0.42, 0.68), pulses = 4 + voice % 4, step = rnd(0.018, 0.024)
+      const force = close ? rnd(0.5, 0.8) : rnd(0.08, 0.26), tone = k.filter('lowpass', close ? 4000 : 2600, 0.4)
       gain.gain.value = 0
-      k.wander(osc.frequency, f * 0.994, f * 1.006, 0.4)
-      osc.connect(gain)
+      osc.connect(gain).connect(tone)
       osc.start()
-      for (let t = rnd(0, 1); t < k.length - 0.5; t += pause * rnd(0.85, 1.25)) {
-        if (Math.random() < 0.12) { t += rnd(0.5, 2); continue }
+      let rest = 0
+      for (let t = rnd(0, 1); t < k.length - 0.5; t += beat * rnd(0.97, 1.03)) {
+        if (t < rest) continue
+        if (Math.random() < (close ? 0.09 : 0.07)) rest = t + rnd(2, 7)
+        osc.frequency.setValueAtTime(f * rnd(0.996, 1.004), t)
         for (let p = 0; p < pulses; p++) {
-          gain.gain.setTargetAtTime(near * rnd(0.7, 1), t + p * 0.052, 0.006)
-          gain.gain.setTargetAtTime(0, t + p * 0.052 + 0.021, 0.008)
+          gain.gain.setTargetAtTime(force * (0.35 + 0.65 * (p + 1) / pulses), t + p * step, 0.003)
+          gain.gain.setTargetAtTime(0, t + p * step + step * 0.5, 0.003)
         }
       }
-      k.pan(gain, rnd(-0.9, 0.9))
+      k.pan(tone, close ? (voice ? 0.6 : -0.7) : rnd(-0.9, 0.9))
     }
-    k.wander(k.hiss(['bandpass', 380, 0.6]).gain, 0.3, 0.6, 2)
+    k.follow(k.hiss(['bandpass', 360, 0.7]).gain, k.drift(2.5), 0.1, 0.35)
   }],
-  rain: [13, k => {
-    const drops = k.c.createBufferSource(), tone = k.filter('lowpass', 3000, 0.4)
-    drops.buffer = rainDrops(k.length)
-    drops.connect(tone).connect(k.c.destination)
-    drops.start()
-    k.wander(k.hiss(['bandpass', 1300, 0.35]).gain, 0.18, 0.26, 1.5)
+  // Far rain as a crowd of tiny drops, close ones on stone and leaf, and a gutter's worth of plips.
+  rain: [23, k => {
+    const shower = k.drift(2.4)
+    k.cloud(k.patter, t => 420 + 500 * shower(t), () => 0.22, 0.95, 2, ['lowpass', 2300, 0.4])
+    k.cloud(k.patter, t => 18 + 45 * shower(t), t => 0.5 + 0.4 * shower(t), 0.8, 3, ['lowpass', 3200, 0.4])
+    k.cloud(k.plips, t => 3 + 5 * shower(t), () => 0.55, 0.7, 2, ['lowpass', 2400, 0.4])
+    k.follow(k.hiss(['bandpass', 420, 0.5]).gain, shower, 0.02, 0.08)
   }]
 }
 
 async function bake(name, noise) {
   const [seconds, recipe] = BEDS[name], fade = 2, length = seconds + fade
   const c = new OfflineAudioContext(2, length * RATE, RATE)
+  const { takes, chips, plips, patter, leaves } = material()
   const k = {
-    c, length,
+    c, length, chips, plips, patter, leaves,
     gain: () => c.createGain(),
     filter(type, frequency, q) { return new BiquadFilterNode(c, { type, frequency, Q: q }) },
     path(param, points, exponential) {
       param.setValueAtTime(points[0][1], 0)
       points.forEach(([t, v], i) => i && exponential ? param.exponentialRampToValueAtTime(v, t) : i ? param.linearRampToValueAtTime(v, t) : param.setValueAtTime(v, t))
     },
-    wander(param, lo, hi, every) {
-      param.setValueAtTime(rnd(lo, hi), 0)
-      for (let t = 0; t < length;) param.linearRampToValueAtTime(rnd(lo, hi), t += every * rnd(0.6, 1.4))
+    drift: (every, skew) => drift(length, every, skew),
+    // Draws a parameter along a curve of 0..1, so level, brightness and events can move as one gust.
+    follow(param, curve, lo, hi, step = 0.16) {
+      param.setValueAtTime(lo + (hi - lo) * curve(0), 0)
+      for (let t = step; t < length; t += step) param.linearRampToValueAtTime(lo + (hi - lo) * curve(t), t)
     },
     pan(node, value, move, through) {
       const p = new StereoPannerNode(c, { pan: value })
@@ -243,29 +401,41 @@ async function bake(name, noise) {
       if (through) p.connect(through).connect(c.destination)
       else p.connect(c.destination)
     },
-    hiss(...specs) {
-      const src = new AudioBufferSourceNode(c, { buffer: noise, loop: true, playbackRate: rnd(0.93, 1.07) }), out = c.createGain()
+    chain(src, specs) {
+      const out = c.createGain()
       out.filters = specs.map(s => k.filter(...s))
       ;[src, ...out.filters, out, c.destination].reduce((a, b) => a.connect(b))
-      src.start(0, rnd(0, 5))
       return out
     },
-    bank(notes, q, level) {
-      notes.forEach((f, i) => {
-        const tone = k.hiss(['bandpass', f, q])
-        tone.filters[0].detune.value = rnd(-7, 7)
-        k.wander(tone.gain, 0.25 * level, level, 2.6)
-        k.pan(tone, (i % 2 ? 0.5 : -0.5) * rnd(0.3, 1))
-      })
+    hiss: (...specs) => k.burst(0, length, ...specs),
+    burst(from, to, ...specs) {
+      const src = new AudioBufferSourceNode(c, { buffer: noise, loop: true, playbackRate: rnd(0.93, 1.07) })
+      src.start(from, rnd(0, 5))
+      src.stop(to)
+      return k.chain(src, specs)
+    },
+    cloud(shapes, rate, force, width, rare, ...specs) {
+      const src = new AudioBufferSourceNode(c, { buffer: cloud(length, shapes, rate, force, width, rare) })
+      src.start()
+      return k.chain(src, specs)
+    },
+    pick: name => takes[name][Math.floor(Math.random() * takes[name].length)],
+    put(buffer, t, gain, { rate = 1, pan = 0, tone = 3000 } = {}) {
+      const src = new AudioBufferSourceNode(c, { buffer, playbackRate: rate }), out = k.chain(src, [['lowpass', tone, 0.4]])
+      out.gain.value = gain
+      k.pan(out, pan)
+      src.start(t)
     },
     wind(lo, hi, q, weight) {
-      for (const side of [-0.45, 0.45]) {
-        const gust = k.hiss(['bandpass', lo, q])
-        k.wander(gust.filters[0].frequency, lo, hi, 1.7)
-        k.wander(gust.gain, 0.15, 1, 1.5)
-        k.pan(gust, side)
+      const gust = k.drift(1.5, 1.4)
+      for (const [side, delay] of [[-0.45, 0], [0.45, 0.6]]) {
+        const own = k.drift(0.7), force = t => 0.75 * gust(t - delay) + 0.25 * own(t), air = k.hiss(['bandpass', lo, q])
+        k.follow(air.filters[0].frequency, force, lo, hi)
+        k.follow(air.gain, t => force(t) ** 1.3, 0.05, 1)
+        k.pan(air, side)
       }
-      k.wander(k.hiss(['lowpass', lo * 0.8, 0.4]).gain, 0.15 * weight, 0.6 * weight, 2.4)
+      k.follow(k.hiss(['lowpass', lo * 0.8, 0.4]).gain, gust, 0.12 * weight, 0.7 * weight)
+      return gust
     }
   }
   recipe(k)
@@ -284,9 +454,9 @@ export class Engine {
     this.voices = {}
     this.last = {}
     this.queue = Promise.resolve()
-    const { noise, room, cards } = material()
+    const { noise, room, takes } = material()
     this.noise = noise
-    this.cards = cards
+    this.takes = takes
 
     // Straight below 0.6, then bends: loud moments round off instead of clipping.
     const curve = Float32Array.from({ length: 4097 }, (_, i) => {
@@ -310,7 +480,7 @@ export class Engine {
     this.airTone.connect(this.airRoom)
     this.big = this.gain(1, this.mix)
 
-    for (const name of ['shaft', 'mantle', 'core']) this.bed(name)
+    for (const name of ['shaft', 'mantle', 'core', 'roar']) this.bed(name)
   }
 
   gain(value, to) {
@@ -396,7 +566,7 @@ export class Engine {
   }
 
   play(kind, { at = 0, gain = 1, rate = 1, pan = 0, room = 0.2, tone = 6000, to = this.mix }) {
-    const takes = this.cards[kind], t = this.ctx.currentTime + at
+    const takes = this.takes[kind], t = this.ctx.currentTime + at
     let i = Math.floor(Math.random() * (takes.length - 1))
     if (i >= (this.last[kind] ?? takes.length)) i++
     this.last[kind] = i
@@ -431,29 +601,36 @@ export class Engine {
     this.duck.gain.setTargetAtTime(1, now, 0.4)
   }
 
+  // A stone core is worked loose, drops, knocks its way down the bore, and the shaft takes a breath.
   open() {
     this.release()
     this.there = false
-    const n = 8
-    for (let i = 0, t = 0.01, side = Math.random() < 0.5 ? -1 : 1; i < n; i++, side = -side) {
-      const far = i / (n - 1)
-      this.play('slide', { at: t, gain: 1.2 * (1 - 0.6 * far), rate: 1.12 - 0.34 * far, pan: side * 0.45 * (1 - far), room: 0.15 + 0.6 * far, tone: 5200 - 3300 * far, to: this.big })
-      t += (0.1 + 0.075 * far) * rnd(0.85, 1.18)
+    const to = this.big
+    this.play('grind', { at: 0.01, gain: 0.46, rate: 0.82, pan: -0.25, room: 0.12, tone: 2600, to })
+    this.play('grind', { at: 0.07, gain: 0.32, rate: 0.68, pan: 0.3, room: 0.12, tone: 2000, to })
+    this.play('chip', { at: 0.5, gain: 0.3, rate: 0.7, room: 0.3, tone: 2600, to })
+    this.play('thud', { at: 0.52, gain: 0.52, rate: 1.1, room: 0.2, tone: 2400, to })
+    for (let i = 0, t = 0.52, gap = rnd(0.3, 0.36), side = 0.3; i < 4; i++, side = -side) {
+      t += gap
+      gap *= rnd(1.05, 1.3)
+      this.play('thud', { at: t, gain: 0.56 * 0.66 ** i, rate: 0.95 - 0.07 * i, pan: side * 0.7 ** i, room: 0.55 + 0.35 * i, tone: 1700 * 0.72 ** i, to })
+      this.play('chip', { at: t + rnd(0.03, 0.09), gain: 0.16 * 0.6 ** i, rate: rnd(0.65, 0.95), pan: -side, room: 1, tone: 1800, to })
     }
-    this.sweep(this.noise, 'bandpass', 0.8, [[0, 500], [0.9, 260], [2, 170]], [[0.6, 0.34], [1.1, 0.24], [2, 0]])
+    this.sweep(this.noise, 'bandpass', 0.9, [[0, 260], [0.5, 260], [1.1, 980], [2.6, 330]], [[0.5, 0.01], [1.05, 0.42], [1.6, 0.2], [2.6, 0]])
     this.apply()
   }
 
+  // The stone comes back up, seats heavily, and the last grit settles in the joint.
   shut() {
     this.release()
     this.there = false
-    const n = 7
-    for (let i = 0, t = 0.01, side = Math.random() < 0.5 ? -1 : 1; i < n; i++, side = -side) {
-      const near = i / (n - 1)
-      this.play('back', { at: t, gain: 0.4 + 0.5 * near, rate: 0.84 + 0.2 * near, pan: side * 0.4 * near, room: 0.6 - 0.45 * near, tone: 2100 + 2600 * near, to: this.big })
-      t += (0.115 - 0.05 * near) * rnd(0.88, 1.14)
-      if (i === n - 1) this.play('back', { at: t + 0.03, gain: 1.15, rate: 0.66, room: 0.15, tone: 2600, to: this.big })
-    }
+    const to = this.big
+    this.play('grind', { at: 0.01, gain: 0.38, rate: 0.95, pan: 0.2, room: 0.3, tone: 2100, to })
+    this.play('grind', { at: 0.1, gain: 0.38, rate: 0.8, pan: -0.2, room: 0.12, tone: 2600, to })
+    this.play('thud', { at: 0.52, gain: 0.66, rate: 0.92, room: 0.1, tone: 2200, to })
+    this.play('thud', { at: 0.565, gain: 0.35, rate: 1.35, room: 0.1, tone: 1600, to })
+    for (let i = 0, t = 0.62; i < 4; i++) this.play('chip', { at: t += rnd(0.03, 0.12), gain: 0.13 * 0.75 ** i, rate: rnd(0.8, 1.15), pan: rnd(-0.4, 0.4), room: 0.08, tone: 2600, to })
+    this.sweep(this.noise, 'bandpass', 0.9, [[0, 700], [0.5, 280]], [[0.1, 0.16], [0.5, 0]])
     this.apply()
   }
 
@@ -464,23 +641,25 @@ export class Engine {
     this.duck.gain.setTargetAtTime(0.25, now, 0.08 * S)
     this.duck.gain.setTargetAtTime(1, now + 0.84 * S, 0.06 * S)
 
-    this.sweep(this.noise, 'bandpass', 0.7, at([[0, 210], [0.25, 420], [0.5, 1150], [0.68, 900], [0.88, 230], [1, 180]]),
-      at([[0.06, 0.12], [0.16, 0.28], [0.32, 0.46], [0.5, 0.72], [0.62, 0.62], [0.76, 0.36], [0.87, 0.09], [0.98, 0]]))
-    this.sweep(this.noise, 'lowpass', 0.5, at([[0, 110], [0.5, 230], [0.9, 90]]), at([[0.08, 0.16], [0.5, 0.55], [0.7, 0.4], [0.88, 0]]))
-    for (const [bed, level] of [['mantle', 0.65], ['core', 1.05]]) {
-      if (this.beds[bed] instanceof AudioBuffer) this.sweep(this.beds[bed], 'lowpass', 0.4, at([[0, 200], [0.3, 320], [0.5, 1700], [0.72, 300]]), at([[0.22, 0], [0.4, 0.45 * level], [0.5, level], [0.6, 0.5 * level], [0.78, 0]]))
-    }
-    // Coming out: one light breath of open air, then quiet.
-    this.sweep(this.noise, 'bandpass', 0.5, at([[0, 700], [0.82, 700], [0.9, 1700], [1.1, 900]]), at([[0.82, 0], [0.89, 0.13], [1.12, 0]]))
+    // Air past the ears, pressure underneath, and the bore's own hollow note rising with speed.
+    this.sweep(this.noise, 'bandpass', 0.7, at([[0, 230], [0.25, 480], [0.5, 1150], [0.68, 850], [0.88, 260], [1, 200]]),
+      at([[0.06, 0.12], [0.16, 0.26], [0.32, 0.44], [0.5, 0.66], [0.62, 0.56], [0.76, 0.32], [0.87, 0.08], [0.98, 0]]))
+    this.sweep(this.noise, 'lowpass', 0.5, at([[0, 110], [0.5, 230], [0.9, 90]]), at([[0.08, 0.16], [0.5, 0.5], [0.7, 0.35], [0.88, 0]]))
+    this.sweep(this.noise, 'bandpass', 3, at([[0, 210], [0.5, 640], [0.88, 240]]), at([[0.1, 0.12], [0.42, 0.4], [0.6, 0.35], [0.86, 0]]))
+    // The molten middle.
+    const roar = this.beds.roar instanceof AudioBuffer ? [this.beds.roar, 1] : [this.noise, 0.5]
+    this.sweep(roar[0], 'lowpass', 0.4, at([[0, 160], [0.28, 260], [0.5, 2100], [0.62, 1200], [0.8, 200]]), at([[0.15, 0], [0.34, 0.5 * roar[1]], [0.5, 1.7 * roar[1]], [0.6, 1 * roar[1]], [0.82, 0]]))
+    // Out into daylight: wide, light air, then quiet.
+    this.sweep(this.noise, 'bandpass', 0.4, at([[0, 600], [0.82, 600], [0.9, 1500], [1.15, 700]]), at([[0.82, 0], [0.89, 0.15], [1.15, 0]]))
 
-    // Rings sit at even distances; speed is greatest at the center, so they crowd together there.
-    const n = Math.max(4, Math.round(S * 5.6))
+    // Ledges sit at even distances; speed is greatest at the center, so they crowd together there and pass closer.
+    const n = Math.max(3, Math.round(S * 4.4))
     for (let i = 0, w = 0, side = 1; i < n; i++, side = -side) {
-      const goal = (i + 0.5 + rnd(-0.2, 0.2)) / n
+      const goal = (i + 0.5 + rnd(-0.22, 0.22)) / n
       while (w - Math.sin(2 * Math.PI * w) / (2 * Math.PI) < goal) w += 0.002
       const u = 0.05 + 0.9 * w, speed = Math.sin(Math.PI * w) ** 2
       if (u > 0.86) break
-      this.play('whip', { at: Math.max(0, u * S - 0.03), gain: 0.75 + 1.75 * speed, rate: 0.75 + 0.6 * speed, pan: side * rnd(0.35, 0.8), room: 0.14, tone: 1800 + 2800 * speed, to: this.big })
+      this.play('wall', { at: Math.max(0, u * S - 0.1), gain: 0.12 + 0.42 * speed, rate: 0.62 + 0.95 * speed, pan: side * rnd(0.3, 0.55 + 0.4 * speed), room: 0.2, tone: 1300 + 2100 * speed, to: this.big })
     }
   }
 
@@ -488,10 +667,10 @@ export class Engine {
     this.release(0.25)
     this.there = true
     if (BEDS[biome]) this.view.biome = this.nextBiome = biome
-    const now = this.ctx.currentTime, sole = { ice: 1.15, city: 1.05, mountain: 1, sea: 0.7, desert: 0.75 }[biome] || 0.85
-    this.play('back', { gain: 0.55, rate: 0.55 * sole, room: 0.25, tone: 1300 })
-    this.play('slide', { at: 0.14, gain: 0.2, rate: 0.6 * sole, room: 0.3, tone: 1500, pan: 0.2 })
-    this.sweep(this.noise, 'lowpass', 0.5, [[0, 260], [0.35, 90]], [[0.02, 0.75], [0.3, 0]], this.mix)
+    const now = this.ctx.currentTime, hard = { city: 1, mountain: 1, ice: 0.8, desert: 0.35, sea: 0.35 }[biome] ?? 0.5
+    this.play('thud', { gain: 0.5, rate: 1.25, room: 0.08, tone: 500 + 900 * hard, pan: -0.1 })
+    this.play('thud', { at: rnd(0.08, 0.12), gain: 0.32, rate: 1.4, room: 0.08, tone: 450 + 800 * hard, pan: 0.12 })
+    if (biome !== 'city') this.play('grind', { at: 0.02, gain: 0.12, rate: 1.5, room: 0.05, tone: 2200 })
     this.air.gain.cancelScheduledValues(now)
     this.air.gain.setTargetAtTime(1.6, now, 0.3)
     this.air.gain.setTargetAtTime(1, now + 1.6, 1.3)
@@ -502,11 +681,11 @@ export class Engine {
     const now = this.ctx.currentTime, gap = now - (this.tickAt ?? -9)
     if (gap < 0.11) return
     this.tickAt = now
-    this.play('tick', { gain: 0.8 * (gap < 0.5 ? 0.6 : 1), rate: rnd(0.92, 1.1), pan: rnd(-0.2, 0.2), room: 0.12, tone: 3200 })
+    this.play('tick', { gain: 0.3 * (gap < 0.5 ? 0.6 : 1), rate: rnd(0.92, 1.1), pan: rnd(-0.2, 0.2), room: 0.12, tone: 3200 })
   }
 
   paper() {
-    this.play('paper', { gain: 1, room: 0.06, tone: 4200, pan: rnd(-0.12, 0.12) })
+    this.play('press', { gain: 0.4, room: 0.06, tone: 4200, pan: rnd(-0.12, 0.12) })
   }
 }
 

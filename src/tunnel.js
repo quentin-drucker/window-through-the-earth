@@ -153,7 +153,7 @@ vec3 bore(vec3 o, vec3 d, float gone, float spread) {
   if (plug < len && d.y > 0.) { // the drilled-out disc of floor, dropping away
     float tp = dot(floorUp, vec3(0., plug, 0.) - o) / dot(floorUp, d); vec3 q = o + d * tp;
     if (tp > 0. && dot(q.xz, q.xz) < 1.) { vec3 at = q - vec3(0., plug, 0.); float e = 1. - smoothstep(.93, 1., length(q.xz)) * .6;
-      return floorAt(normalize(at - eye), at, length(at.xz)) * e / (1. + plug * plug * .5) + hot * glow * .1; }
+      return floorAt(normalize(at - eye), at, length(at.xz)) * e / (1. + plug * plug * .5) + hot * glow * .1 * smoothstep(0., 2., plug); }
   }
   if (d.y < 0. && p.y < 0.) return roomLight * (1.3 - .5 * length((o + d * (-o.y / d.y)).xz)); // looking back down: your room's ceiling
   if (p.y < len) return wall(p, d, gone + t, p.y - top);
@@ -256,7 +256,7 @@ export function createTunnel(canvas) {
     fading = false; if (wanted) { const w = wanted; wanted = null; show(...w); }
   }
 
-  let biome = 'sea', altitude = 40, zoom = 1, view = { w: 1, h: 1 }, wetGoal = 0, cloudGoal = .2, rainKind = 'rain', plug = 0, plugSpeed = 0, seen = null, feedAt = 0, feedTexture = null, lastTravel = 0;
+  let biome = 'sea', altitude = 40, zoom = 1, view = { w: 1, h: 1 }, wetGoal = 0, cloudGoal = .2, rainKind = 'rain', plug = 0, plugSpeed = 0, plugTime = 0, plugFrom = 0, drilled = false, seen = null, feedAt = 0, feedTexture = null, lastTravel = 0;
   const goal = new Float32Array(STRATA * 4), skyGoal = new THREE.Vector3(1, 1, 1), roomGoal = new THREE.Vector3(.9, .87, .84);
   const tiny = Object.assign(document.createElement('canvas'), { width: 4, height: 4 }).getContext('2d', { willReadFrequently: true });
   const DOWN = new THREE.Vector3(0, -1, 0), UP = new THREE.Vector3(0, 1, 0), FLIP = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), Math.PI);
@@ -328,7 +328,12 @@ export function createTunnel(canvas) {
 
       // The cut disc of floor drops away, or comes back up and seats itself.
       const want = open > .5; u.open.value = open > .02 || plug > .002 ? 1 : 0;
-      if (want) { plugSpeed += dt * 7; plug = Math.min(plug + plugSpeed * dt, LONG + 1); } else { plugSpeed = 0; plug = Math.min(plug, SHORT); plug = plug < .002 ? 0 : plug * Math.exp(-dt * 7); }
+      // Timed to the sound: the cut disc breaks free, or seats again, 0.52 s after the change.
+      if (want !== drilled) { drilled = want; plugTime = want && plug > .05 ? .52 : 0; plugFrom = Math.min(plug, SHORT); plugSpeed = 0; }
+      plugTime += dt;
+      if (!want) plug = plugFrom * Math.max(0, 1 - (plugTime / .52) ** 2);
+      else if (plugTime < .52) plug = .012 * smooth(0, .4, plugTime);
+      else { plugSpeed += dt * 7; plug = Math.min(plug + plugSpeed * dt, LONG + 1); }
       u.plug.value = fall > .02 ? LONG + 1 : plug;
 
       if (seen && now - feedAt > 400 && seen.videoWidth) { // the shaft is lit by whatever light the camera sees

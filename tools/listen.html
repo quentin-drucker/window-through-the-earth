@@ -4,8 +4,8 @@
 <meta name="viewport" content="width=device-width">
 <title>Listening page: Window Through the Earth</title>
 <style>
-  body { font: 18px/1.5 Georgia, serif; background: #dfe9e4; color: #17323a; max-width: 44rem; margin: 2rem auto; padding: 0 1rem }
-  button { font: inherit; padding: .5rem .9rem; margin: .2rem; background: #c3d5d0; color: inherit; border: 1px solid; cursor: pointer }
+  body { font: 17px/1.5 system-ui, sans-serif; background: #14110f; color: #efe8dc; max-width: 44rem; margin: 2rem auto; padding: 0 1rem }
+  button { font: inherit; padding: .5rem .9rem; margin: .2rem; background: #2a2521; color: inherit; border: 1px solid; cursor: pointer }
   label { display: block }
 </style>
 <h1>Listening page</h1>
@@ -28,7 +28,7 @@ const $ = id => document.getElementById(id)
 const read = () => ({ biome: $('biome').value, layer: $('layer').value, ...Object.fromEntries(['dip', 'open', 'night', 'rain', 'wind'].map(k => [k, +$(k).value])) })
 const cues = {
   open: () => sound.open(), shut: () => sound.shut(), 'fall and land': () => { sound.fall(5); setTimeout(() => sound.land($('biome').value), 5000) },
-  'land only': () => sound.land($('biome').value), tick: () => sound.tick(), paper: () => sound.paper()
+  'land only': () => sound.land($('biome').value), 'dial tick': () => sound.tick(), 'button press': () => sound.paper()
 }
 for (const [name, play] of Object.entries(cues)) {
   const b = document.createElement('button')
@@ -45,7 +45,7 @@ window.sound = sound
 window.render = async (seconds, script, view, rate = 48000) => {
   const ctx = new OfflineAudioContext(2, seconds * rate, rate), engine = new Engine(ctx, 1)
   let now = { dip: 90, layer: 'crust', biome: 'grass', night: 0, rain: 0, wind: 0, open: 0, ...view }
-  const names = new Set(['shaft', 'mantle', 'core', now.biome, 'night', 'rain', 'wind', ...script.map(s => s[2]).filter(Boolean)])
+  const names = new Set(['shaft', 'mantle', 'core', 'roar', now.biome, 'night', 'rain', 'wind', ...script.map(s => s[2]).filter(Boolean)])
   await Promise.all([...names].map(n => engine.bed(n)))
   const steps = [...script.map(s => [s[0], () => s[1](engine, v => now = { ...now, ...v })])]
   for (let t = 0; t < seconds - 0.1; t += 0.1) steps.push([t, () => engine.setView(now)])
