@@ -254,7 +254,7 @@
   #ui { --side: calc((100vw - var(--bore)) / 2 - 10px); grid-template: auto 1fr auto / var(--side) 1fr var(--side); font-size: 15px; line-height: 1.25; }
   #ui .here { grid-area: 1 / 1 / -1 / 2; align-self: stretch; overflow: hidden auto; scrollbar-width: none; padding: 8px 14px 8px max(14px, env(safe-area-inset-left)); }
   #ui [data-host=small] { width: min(140px, 35dvh); margin: 6px 0 14px; }
-  #ui .enlarge { position: absolute; left: max(-48px, (min(140px, 35dvh) - var(--side)) / 2); bottom: -6px; margin: 0; padding: 14px; }
+  #ui .enlarge { position: absolute; right: max(-48px, min(140px, 35dvh) + max(14px, env(safe-area-inset-left)) - var(--side)); bottom: -6px; margin: 0; padding: 14px; }
   #ui .enlarge span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   #ui .name { --size: 28px; --cap: 36px; height: 41px; }
   #ui .where { padding-bottom: 6px; font-size: 14px; line-height: 1.2; min-height: 2.9em; }

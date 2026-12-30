@@ -292,12 +292,13 @@ const resize = () => tunnel.resize(innerWidth, innerHeight, ratio);
 addEventListener('resize', resize);
 
 const fonts = document.fonts.load('600 32px "Archivo Variable"').catch(() => {}); // Arial will do
-Promise.all([places, tunnel.load(step(1)), fonts]).then(() => {
+Promise.all([places, tunnel.load(step(1)), fonts]).then(async () => {
   loaded = true;
   search('a'); // the first search builds the index
   ui.setProgress(.95); setLocation(home); resize();
   for (const key of ['volume', 'muted']) applySetting(key, ui.settings[key]);
-  read(true); tunnel.draw(.016, { world, axis, open: 0, fall: 0, there }); // compiles every shader before the curtain lifts
+  await tunnel.warmUp(); last = performance.now();
+  read(true); tunnel.draw(.016, { world, axis, open: 0, fall: 0, there }); // the small shaders compile here, before the curtain lifts
   requestAnimationFrame(frame); ui.setProgress(1); ui.ready();
 }).catch(error => { console.error(error); ui.toast('The map of the world did not load. Check your connection.', { action: 'Reload', onAction: () => location.reload(), stay: true }); ui.ready(); });
 if (import.meta.env.DEV) window.toy = { tunnel, get state() { return { aim, mode, fall, open, exit, place, weather, home, zoom, sensing }; }, set aim(a) { aim = { roll: 0, ...a }; } };

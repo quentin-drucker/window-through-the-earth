@@ -85,9 +85,10 @@ vec3 sea(vec3 d, float spread, vec3 from) {
   return t > 140. ? mix(c, air(normalize(vec3(d.x, .05, d.z)), spread + 8.), smoothstep(140., 900., t)) : c;
 }
 vec3 outside(vec3 d, float spread, vec3 from) {
-  if (water > 1.5) return air(normalize(vec3(d.x, d.y < 0. ? d.y - .035 : d.y * .85 + .15, d.z)), spread); // open ice: the shore between snow and sky is skipped
-  if (water > .5 && d.y < 0.) return sea(d, spread, from);
-  return air(water > .5 ? normalize(vec3(d.x, d.y * .96 + .05, d.z)) : d, spread); // lifted, to leave the photograph's own land below the horizon
+  if (water > .5 && water < 1.5 && d.y < 0.) return sea(d, spread, from);
+  if (water > 1.5) d = normalize(vec3(d.x, d.y < 0. ? d.y - .035 : d.y * .85 + .15, d.z)); // open ice: the shore between snow and sky is skipped
+  else if (water > .5) d = normalize(vec3(d.x, d.y * .96 + .05, d.z)); // lifted, to leave the photograph's own land below the horizon
+  return air(d, spread);
 }
 
 // --- Your side: the room, or the live camera
@@ -164,45 +165,51 @@ vec3 wall(vec3 p, vec3 d, float dist, float depth) {
   // Glowing haze between you and the wall
   float haze = 1. - exp(-dist * mix(.045, .02, smoothstep(5., 60., len))); return mix(c, hot * .5, haze * .4 * glow);
 }
-/** Inside the bore, from a point on its axis side: the wall, the falling plug, or out the other end. */
-vec3 bore(vec3 o, vec3 d, float gone, float spread) {
-  float A = dot(d.xz, d.xz) + 1e-9, B = dot(o.xz, d.xz), C = dot(o.xz, o.xz) - HOLE, t = (-B + sqrt(max(B * B - A * C, 0.))) / A;
-  vec3 p = o + d * t; float top = -dot(floorUp.xz, p.xz) / floorUp.y;
-  if (plug < len && d.y > 0.) { // the drilled-out disc of floor, dropping away
-    float tp = dot(floorUp, vec3(0., plug, 0.) - o) / dot(floorUp, d); vec3 q = o + d * tp;
-    if (tp > -.02 && dot(q.xz, q.xz) < 1.) { vec3 at = q - vec3(0., plug, 0.); float e = 1. - smoothstep(.93, 1., length(q.xz)) * .6;
-      return floorAt(normalize(at - eye), at, length(at.xz)) * e / (1. + plug * plug * .5) + hot * glow * .1 * smoothstep(0., 2., plug); }
-  }
-  if (d.y < 0. && p.y < 0.) return roomLight * (1.3 - .5 * length((o + d * (-o.y / d.y)).xz)); // looking back down: your room's ceiling
-  if (p.y < len) return wall(p, d, gone + t, p.y - top);
-  vec3 q = o + d * ((len - o.y) / d.y); float r = length(q.xz), a = atan(q.z, q.x + 1e-6), polar = min(r, 1.) * 1.665;
-  vec3 wide = vec3(cos(a) * sin(polar), cos(polar), sin(a) * sin(polar)); // the whole sky and horizon squeezed into the opening
-  vec3 c = outside(normalize(mix(wide, d, fish)), mix(spread * 11., 1., fish), vec3(0., 1.6, 0.));
-  return c * (1. - .75 * smoothstep(.9, 1., r) * (1. - fish));
-}
-
+// Windows copies a function into every place that calls it before compiling, so each heavy one is called once. With three calls the first visit froze for ten seconds.
 void main() {
-  vec3 d = normalize(look * vec3((at01 * 2. - 1. - shift) * tanFov, -1.)); vec3 c;
-  if (eye.y > len) {                                          // standing on the other side
-    c = outside(d, 1., eye - vec3(0., len, 0.));
-    if (d.y < 0.) { vec3 q = eye + d * ((len - eye.y) / d.y); float r = length(q.xz), w = fwidth(r) * 1.2 + .002;
-      c *= 1. - .6 * exp(-max(r - 1., 0.) * 7.); c += incandescent(.6) * .05 * glow * exp(-max(r - 1., 0.) * 3.);
-      if (r < 1. + w) c = mix(bore(vec3(q.xz * min(1., .999 / max(r, 1e-3)), len).xzy, d, 0., 1.), c, smoothstep(1. - w, 1. + w, r)); }
-    result = vec4(c, 0.); return;
+  vec3 d = normalize(look * vec3((at01 * 2. - 1. - shift) * tanFov, -1.)), c = vec3(0.), hole = vec3(0.), o = eye, into = d; // o, into: the sight line where it enters the shaft
+  float raw = 0., keep = 0., gone = 0., r = 0.; bool away = eye.y > len, enters = true, wallHit = false, open_air = away; // keep: how much of c covers the hole
+  vec3 far = d, from = eye - vec3(0., len, 0.); float wide = 1., shade = 1.;
+  if (away) {                                                 // standing on the other side
+    enters = false;
+    if (d.y < 0.) { vec3 q = eye + d * ((len - eye.y) / d.y); r = length(q.xz); float w = min(fwidth(r) * 1.2 + .002, .2); // it leaps at the horizon
+      enters = r < 1. + w; keep = smoothstep(1. - w, 1. + w, r); o = vec3(q.xz * min(1., .999 / max(r, 1e-3)), len).xzy; }
+  } else if (through < .5) {                                  // at home, looking at the floor
+    float down = dot(floorUp, d), t = -dot(floorUp, eye) / min(down, -1e-4); vec3 p = eye + d * t; r = length(p.xz);
+    if (down > -.004) r = 99.;
+    float w = fwidth(length(d.xz)) * EYE * 1.3 + .0015, cut = step(.001, open);
+    if (r > 1. - w || cut < .5) {
+      vec3 ground = down < 0. || isVideo < .5 ? floorAt(d, p, r) : lin(texture(video, clamp((at01 - .5) * videoFit + .5, .002, .998)).rgb); raw = isVideo;
+      float edge = max(r - 1., 0.);
+      ground *= 1. - cut * (.5 * exp(-edge * 26.) + .22 * exp(-edge * 5.));                          // the floor darkens where it is cut
+      ground += cut * (ground + .02) * hot * glow * open * (.5 * exp(-edge * 7.) + .07 * exp(-edge * 1.6)); // and catches the glow
+      ground += cut * roomLight * .22 * (1. - smoothstep(.004, .012, abs(edge - .009))) * (.5 + .5 * dot(p.xz / max(length(p.xz), 1e-3), vec2(-.6, .8))); // a fine beveled edge
+      c = ground;
+    }
+    enters = r < 1. + w && cut > .5; o = p; o.xz *= min(1., .9995 / max(r, 1e-4)); gone = t;
+    if (enters) { keep = smoothstep(1. - w, 1. + w, r); raw *= keep;
+      into = normalize(d + glow * .006 * (1. - smoothstep(.55, 1., r)) * (vec3(noise(d.xz * 34. + time * 1.3), 0., noise(d.zx * 34. - time * 1.1 + 9.)) - vec3(.5, 0., .5))); }
   }
-  if (through > .5) { result = vec4(bore(eye, d, 0., 1.), 0.); return; }
-  float down = dot(floorUp, d), t = -dot(floorUp, eye) / min(down, -1e-4); vec3 p = eye + d * t; float r = length(p.xz);
-  if (down > -.004) r = 99.;
-  float raw = 0., w = fwidth(length(d.xz)) * EYE * 1.3 + .0015, cut = step(.001, open);
-  if (r > 1. - w || cut < .5) {
-    vec3 ground = down < 0. || isVideo < .5 ? floorAt(d, p, r) : lin(texture(video, clamp((at01 - .5) * videoFit + .5, .002, .998)).rgb); raw = isVideo;
-    float edge = max(r - 1., 0.);
-    ground *= 1. - cut * (.5 * exp(-edge * 26.) + .22 * exp(-edge * 5.));                          // the floor darkens where it is cut
-    ground += cut * (ground + .02) * hot * glow * open * (.5 * exp(-edge * 7.) + .07 * exp(-edge * 1.6)); // and catches the glow
-    ground += cut * roomLight * .22 * (1. - smoothstep(.004, .012, abs(edge - .009))) * (.5 + .5 * dot(p.xz / max(length(p.xz), 1e-3), vec2(-.6, .8))); // a fine beveled edge
-    c = ground;
+  // Inside the shaft: the falling disc, the room behind you, the wall, or out the other end
+  float A = dot(into.xz, into.xz) + 1e-9, B = dot(o.xz, into.xz), C = dot(o.xz, o.xz) - HOLE, t = (-B + sqrt(max(B * B - A * C, 0.))) / A;
+  vec3 p = o + into * t; float top = -dot(floorUp.xz, p.xz) / floorUp.y;
+  if (enters) {
+    bool disc = false; vec3 at = vec3(0.);
+    if (plug < len && into.y > 0.) { float tp = dot(floorUp, vec3(0., plug, 0.) - o) / dot(floorUp, into); at = o + into * tp - vec3(0., plug, 0.); disc = tp > -.02 && dot(at.xz, at.xz) < 1.; }
+    if (disc) { float e = 1. - smoothstep(.93, 1., length(at.xz)) * .6; // the drilled-out disc of floor, dropping away
+      hole = floorAt(normalize(at - eye), at, length(at.xz)) * e / (1. + plug * plug * .5) + hot * glow * .1 * smoothstep(0., 2., plug); }
+    else if (into.y < 0. && p.y < 0.) hole = roomLight * (1.3 - .5 * length((o + into * (-o.y / into.y)).xz)); // looking back down: your room's ceiling
+    else if (p.y < len) wallHit = true;
+    else {
+      vec3 q = o + into * ((len - o.y) / into.y); float rim = length(q.xz), a = atan(q.z, q.x + 1e-6), polar = min(rim, 1.) * 1.665;
+      vec3 dome = vec3(cos(a) * sin(polar), cos(polar), sin(a) * sin(polar)); // the whole sky and horizon squeezed into the opening
+      open_air = true; far = normalize(mix(dome, into, fish)); wide = mix(11., 1., fish); from = vec3(0., 1.6, 0.); shade = 1. - .75 * smoothstep(.9, 1., rim) * (1. - fish);
+    }
   }
-  if (r < 1. + w && cut > .5) { float m = smoothstep(1. - w, 1. + w, r); vec3 q = p; q.xz *= min(1., .9995 / max(r, 1e-4)); vec3 shiver = normalize(d + glow * .006 * (1. - smoothstep(.55, 1., r)) * (vec3(noise(d.xz * 34. + time * 1.3), 0., noise(d.zx * 34. - time * 1.1 + 9.)) - vec3(.5, 0., .5))), hole = bore(q, shiver, t, 1.); c = r > 1. - w ? mix(hole, c, m) : hole; raw *= m; }
+  if (wallHit) hole = wall(p, into, gone + t, p.y - top);
+  if (open_air) { vec3 view = outside(far, wide, from) * shade; if (away) c = view; else hole = view; }
+  if (away && d.y < 0.) { c *= 1. - .6 * exp(-max(r - 1., 0.) * 7.); c += incandescent(.6) * .05 * glow * exp(-max(r - 1., 0.) * 3.); }
+  if (enters) c = mix(hole, c, keep);
   result = vec4(c, raw);
 }`.replace(/EYE/g, EYE.toFixed(2));
 
@@ -336,6 +343,11 @@ export function createTunnel(canvas) {
       seen = video; u.video.value = feedTexture ?? blank; u.isVideo.value = video ? 1 : 0; if (!video) roomGoal.set(.9, .87, .84);
     },
 
+    /** Prepares the big shader without freezing the page, where the browser can. A lost graphics context never answers, hence the limit. */
+    async warmUp() {
+      renderer.setRenderTarget(composer.readBuffer); const ready = renderer.compileAsync(scene, flat); renderer.setRenderTarget(null);
+      await Promise.race([ready, new Promise(done => setTimeout(done, 30000))]);
+    },
     /**
      * world: the phone's or mouse's camera pose, y up, -z north. axis: unit vector the bore follows.
      * open: 0 floor untouched, 1 drilled. fall: 0 at home, 1 standing on the other side. there: pose over there (y is their up).
