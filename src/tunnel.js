@@ -148,7 +148,7 @@ vec3 wall(vec3 p, vec3 d, float dist, float depth) {
   // Temperature varies smoothly from skin to melt; the ripples lean toward or away from the light of the hotter metal ahead.
   float melt = clamp(heat - .02 - .62 * smoothstep(.24, .78, swell) * (1.15 - heat) * 2.2 - .3 * (ripple - .47), .16, 1.);
   vec3 liquid = incandescent(melt) * (.62 + .9 * (1. - smoothstep(.3, .62, ripple))) * (1. + slopeX * 7.);
-  liquid += incandescent(min(heat + .1, 1.)) * pow(clamp(.5 + slopeX * 6., 0., 1.), 6.) * .7; liquid *= mix(.68, .52, through); // an exposure a camera would choose
+  liquid += incandescent(min(heat + .1, 1.)) * pow(clamp(.5 + slopeX * 6., 0., 1.), 6.) * .7; liquid *= mix(.68, .52, through) * mix(1., .62, through * smoothstep(.84, 1., heat)); // an exposure a camera would choose
   c = mix(c + stone, liquid, molten);
   // Glowing haze between you and the wall
   float haze = 1. - exp(-dist * mix(.045, .02, smoothstep(5., 60., len))); return mix(c, hot * .5, haze * .4 * glow);
@@ -159,7 +159,7 @@ vec3 bore(vec3 o, vec3 d, float gone, float spread) {
   vec3 p = o + d * t; float top = -dot(floorUp.xz, p.xz) / floorUp.y;
   if (plug < len && d.y > 0.) { // the drilled-out disc of floor, dropping away
     float tp = dot(floorUp, vec3(0., plug, 0.) - o) / dot(floorUp, d); vec3 q = o + d * tp;
-    if (tp > 0. && dot(q.xz, q.xz) < 1.) { vec3 at = q - vec3(0., plug, 0.); float e = 1. - smoothstep(.93, 1., length(q.xz)) * .6;
+    if (tp > -.02 && dot(q.xz, q.xz) < 1.) { vec3 at = q - vec3(0., plug, 0.); float e = 1. - smoothstep(.93, 1., length(q.xz)) * .6;
       return floorAt(normalize(at - eye), at, length(at.xz)) * e / (1. + plug * plug * .5) + hot * glow * .1 * smoothstep(0., 2., plug); }
   }
   if (d.y < 0. && p.y < 0.) return roomLight * (1.3 - .5 * length((o + d * (-o.y / d.y)).xz)); // looking back down: your room's ceiling
