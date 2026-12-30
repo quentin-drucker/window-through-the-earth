@@ -73,7 +73,7 @@ vec3 air(vec3 d, float spread) {
   return grade(c / (1. + max(dot(c, vec3(.21, .72, .07)) - .6, 0.) * .5)); // the sky keeps its detail, as in a well exposed photo
 }
 vec3 sea(vec3 d, float spread, vec3 from) {
-  float t = from.y / max(-d.y, .012); vec2 p = from.xz + d.xz * t; float far = smoothstep(3., 160., t);
+  float t = from.y / max(-d.y, .012); vec2 p = from.xz + d.xz * t; float far = max(smoothstep(3., 160., t), smoothstep(.1, 1.5, t * t / from.y * (spread - 1.) * pixel)); // squeezed into the opening, a pixel spans many waves
   vec2 slope = vec2(0.), w = vec2(1., 0.); float a = .3, f = .42; int steps = int(mix(15., 5., far));
   for (int i = 0; i < steps; i++) { float x = dot(p, w) * f + time * sqrt(f) * 1.15 + float(i) * 1.7, e = exp(sin(x) - 1.);
     slope += w * e * cos(x) * a * f; p += w * e * cos(x) * a * .22; a *= .8; f *= 1.27; w = mat2(-.737369, .675490, -.675490, -.737369) * w; } // each wave turned by the golden angle
@@ -118,6 +118,7 @@ vec3 wall(vec3 p, vec3 d, float dist, float depth) {
   vec3 px = dFdx(p), py = dFdy(p); vec2 gx = vec2((p.x * px.z - p.z * px.x) / R, px.y), gy = vec2((p.x * py.z - p.z * py.x) / R, py.y);
   vec2 k = vec2(4. / (2. * PI), .62), t = vec2(a + p.y * .21, p.y) * k; gx.x += gx.y * .21; gy.x += gy.y * .21; gx *= k; gy *= k; // twisted, so repeats never line up into rays
   vec3 axisDir = vec3(0., 1., 0.), side = vec3(-sin(a), 0., cos(a)), inward = vec3(-cos(a), 0., -sin(a));
+  float slab = .13, inSlab = 1. - smoothstep(slab - .004, slab + .004, depth); heat *= 1. - inSlab; // a leaning floor can cut the shaft among the molten layers
   vec3 c = vec3(0.);
   if (molten < 1.) { // rock and soil
     float hr = textureGrad(rockRelief, t, gx, gy).b; vec2 slide = vec2(dot(d, side), dot(d, axisDir)) / max(-dot(d, inward), .3) * k * (hr - .5) * -.07; t += slide;
@@ -133,10 +134,9 @@ vec3 wall(vec3 p, vec3 d, float dist, float depth) {
     float beds = .86 + .22 * noise(vec2(p.y * 7. + wob * 26., 2.)) + .12 * noise(vec2(p.y * 31. + wob * 60., 5.)); base *= mix(beds, 1., dirt);
     vec3 n = normalize(inward + side * (rel.r - .5) * 2.1 + axisDir * (rel.g - .5) * 2.1);
     n = normalize(n + axisDir * .05 * sin(p.y * 74. + a) * (1. - molten)); // the drill's faint spiral
-    float slab = .13, inSlab = 1. - smoothstep(slab - .004, slab + .004, depth);
     if (inSlab > 0. && isVideo < 2.) { // the cut edge of the floor itself: boards on concrete
       float ply = step(depth, .045); vec3 cut = mix(vec3(.15, .145, .135) * (.6 + .8 * noise(vec2(a * 60., depth * 260.))), vec3(.36, .2, .1) * (.7 + .5 * noise(vec2(a * 9., depth * 420.))), ply);
-      base = mix(base, cut * .8, inSlab); n = normalize(mix(n, inward, inSlab)); heat *= 1. - inSlab; }
+      base = mix(base, cut * .8, inSlab); n = normalize(mix(n, inward, inSlab)); }
 
     float fall0 = 1. / (1. + depth * depth * 2.6), fall1 = 1. / (1. + pow(max(len - p.y, 0.), 2.) * 2.2);
     vec3 up = normalize(vec3(-p.x * .7, -1., -p.z * .7)), on = normalize(vec3(-p.x * .7, 1., -p.z * .7));
