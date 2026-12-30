@@ -107,9 +107,10 @@ export function createTunnel(canvas) {
   floor.renderOrder = -10; floor.frustumCulled = false; scene.add(floor);
 
   // --- The hole: a stencil the size of the opening, and the torn paper lip around it
+  // The disc's middle point has no angle: atan(0, 0) is garbage on some phones and erased the whole hole, hence the 1e-6.
   const rimVertex = /* glsl */`${NOISE}${EDGE} uniform float open; attribute float lip; varying float vLip; varying vec2 vP;
     void main() {
-      float a = atan(position.z, position.x), torn = .022 * sin(a * 11.) + .016 * sin(a * 23. + 1.) + .01 * sin(a * 47.);
+      float a = atan(position.z, position.x + 1e-6), torn = .022 * sin(a * 11.) + .016 * sin(a * 23. + 1.) + .01 * sin(a * 47.);
       float r = length(position.xz) * (1.04 + torn * (1. - lip)) * open + lip * (.075 + .03 * sin(a * 5. + 2.) + .02 * sin(a * 17.)) * smoothstep(0., .3, open);
       vLip = lip; vP = vec2(cos(a), sin(a)) * r;
       gl_Position = projectionMatrix * modelViewMatrix * vec4(vP.x, position.y, vP.y, 1.);
@@ -196,7 +197,7 @@ export function createTunnel(canvas) {
     fragmentShader: /* glsl */`uniform vec3 skyTop, skyLow, sunDir; uniform float time, cloud, night, fish, light; varying vec3 d; ${NOISE}
       void main() {
         // Down the hole the whole sky is squeezed into the opening, like a fisheye; it relaxes as you arrive.
-        vec3 v = normalize(d); float polar = min(acos(clamp(v.y, -1., 1.)) * fish, 3.1), a = atan(v.z, v.x);
+        vec3 v = normalize(d); float polar = min(acos(clamp(v.y, -1., 1.)) * fish, 3.1), a = atan(v.z, v.x + 1e-6);
         v = vec3(cos(a) * sin(polar), cos(polar), sin(a) * sin(polar));
         float up = clamp(1. - polar / 1.62, 0., 1.), wob = (noise(vec2(a * 0. + v.x * 3., v.z * 3.)) - .5) * .05;
         float s = (up + wob) * 7., band = floor(s), f = fract(s);
