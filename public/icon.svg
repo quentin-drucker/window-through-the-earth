@@ -1,9 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
-  <rect width="64" height="64" rx="9" fill="#17323a"/>
-  <circle cx="32" cy="32" r="28" fill="#dfe9e4"/>
-  <circle cx="32" cy="32" r="23" fill="#8a5a44"/>
-  <circle cx="32" cy="32.6" r="19" fill="#b8452f"/>
-  <circle cx="32" cy="33.2" r="14.5" fill="#e0662b"/>
-  <circle cx="32" cy="33.8" r="10" fill="#f6a821"/>
-  <circle cx="32" cy="34.4" r="5.5" fill="#fff0b8"/>
+  <defs><linearGradient id="a" x2="0" y2="1"><stop stop-color="#a8321c"/><stop offset=".3" stop-color="#dd5716"/><stop offset=".5" stop-color="#fff3d2"/><stop offset=".7" stop-color="#dd5716"/><stop offset="1" stop-color="#a8321c"/></linearGradient>
+  <radialGradient id="b" cx=".35" cy=".3"><stop stop-color="#5f9ac4"/><stop offset="1" stop-color="#12304a"/></radialGradient></defs>
+  <rect width="64" height="64" rx="12" fill="#14110f"/><circle cx="32" cy="32" r="23" fill="url(#b)"/>
+  <path d="M32 5v54" stroke="#14110f" stroke-width="13"/><path d="M32 9v46" stroke="url(#a)" stroke-width="7"/>
 </svg>

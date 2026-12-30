@@ -5,32 +5,36 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>Window Through the Earth: see what is on the other side, right now</title>
   <meta name="description" content="Point your phone at the floor and look straight through the planet at whatever is on the other side: the place, its local time and its weather, right now.">
-  <meta name="theme-color" content="#17323a">
+  <meta name="theme-color" content="#14110f">
   <meta property="og:type" content="website">
   <meta property="og:title" content="Window Through the Earth">
   <meta property="og:description" content="Point your phone at the floor. A hole opens, and you see the exact place on the far side of the planet, right now.">
   <meta property="og:url" content="https://quentin-drucker.github.io/window-through-the-earth/">
   <meta property="og:image" content="https://quentin-drucker.github.io/window-through-the-earth/preview.jpg">
-  <meta property="og:image:alt" content="A paper tunnel cut through the layers of the Earth, with a far-off city at the end">
+  <meta property="og:image:alt" content="A shaft bored through the glowing layers of the Earth, with daylight at the far end">
   <meta name="twitter:card" content="summary_large_image">
   <link rel="canonical" href="https://quentin-drucker.github.io/window-through-the-earth/">
   <link rel="icon" href="/icon.svg" type="image/svg+xml">
   <style>
-    html, body { margin: 0; height: 100%; overflow: hidden; background: #17323a; }
-    #scene { position: fixed; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; }
+    html, body { margin: 0; height: 100%; overflow: hidden; background: #14110f; }
     @property --p { syntax: '<number>'; inherits: true; initial-value: 0; }
     /* The delayed animation lets people in even if the scripts never arrive. */
-    #loading { --p: 0; position: fixed; inset: 0; z-index: 10; overflow: hidden; transition: --p .5s ease-out; animation: give-up 0s 25s forwards; }
+    #loading { --p: 0; position: fixed; inset: 0; z-index: 10; overflow: hidden; color: #f1ebdf; font: 400 17px/1.35 'Archivo Variable', Arial, sans-serif; transition: --p .5s ease-out; animation: give-up 0s 25s forwards; }
     @keyframes give-up { to { visibility: hidden; } }
-    #loading i { --hole: calc(clamp(0, var(--p) * 5 - var(--n), 1) * var(--d) * 1vmin); position: absolute; left: 50%; top: 41%; width: var(--hole); height: var(--hole); transform: translate(-50%, -50%); border-radius: 50%; box-shadow: 0 0 0 200vmax var(--c), inset 0 calc(var(--hole) * .02) calc(var(--hole) * .06) rgba(11,26,31,.6), inset 0 0 0 1px rgba(255,255,255,.18); }
-    #loading i.last { width: 0; height: 0; }
-    #loading div { position: absolute; left: 0; right: 0; top: calc(41% + 33vmin); padding: 0 20px; text-align: center; color: #17323a; font: 500 18px/1.3 Gupter, Georgia, serif; }
-    #loading strong { display: block; font: 400 clamp(22px, 5.4vmin, 44px)/1.1 Chonburi, Georgia, serif; margin-bottom: .3em; }
+    #loading i { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); border-radius: 50%; }
+    #loading .hole { width: 0; height: 0; box-shadow: 0 0 0 200vmax #14110f; }
+    #loading .dial { width: 84vmin; height: 84vmin; background: conic-gradient(#f1ebdf calc(var(--p) * 360deg), rgba(241,235,223,.2) 0);
+      -webkit-mask: repeating-conic-gradient(from -.35deg, #000 0 .7deg, #0000 .7deg 3deg); mask: repeating-conic-gradient(from -.35deg, #000 0 .7deg, #0000 .7deg 3deg); clip-path: circle(50%); }
+    #loading .dial::after { content: ''; position: absolute; inset: 1.9vmin; border-radius: 50%; background: #14110f; }
+    #loading div { position: absolute; left: 50%; top: 50%; width: min(66vmin, 480px); transform: translate(-50%, -50%); text-align: center; }
+    #loading strong { display: block; font-size: clamp(22px, 5.6vmin, 44px); font-weight: 600; font-stretch: 112%; line-height: 1.02; letter-spacing: -.01em; text-wrap: balance; }
+    #loading span { display: block; margin: .7em 0 .2em; font-variant-numeric: tabular-nums; }
     #loading button { min-height: 44px; padding: 0 14px; border: 0; background: none; color: inherit; font: inherit; text-decoration: underline; text-underline-offset: 4px; cursor: pointer; }
-    #loading button:focus-visible { outline: 3px solid #17323a; outline-offset: 2px; }
-    #loading.open { pointer-events: none; animation: lift .35s .75s forwards; }
-    #loading.open i { width: 170vmax; height: 170vmax; transition: width .9s cubic-bezier(.6,0,.3,1), height .9s cubic-bezier(.6,0,.3,1); }
-    #loading.open div { opacity: 0; transition: opacity .2s; }
+    #loading button:focus-visible { outline: 2px solid #f1ebdf; outline-offset: 2px; }
+    #loading.open { pointer-events: none; animation: lift .45s .65s forwards; }
+    #loading.open .hole { width: 74vmin; height: 74vmin; transition: width .65s cubic-bezier(.5,0,.1,1), height .65s cubic-bezier(.5,0,.1,1); }
+    #loading.open .dial::after, #loading.open div { opacity: 0; transition: opacity .15s; }
+    #loading.open .dial { opacity: 0; transition: opacity .15s; }
     #loading.fade { pointer-events: none; animation: lift .4s forwards; }
     @keyframes lift { to { opacity: 0; } }
   </style>
@@ -39,15 +43,10 @@
   <canvas id="scene" aria-label="The view through the Earth"></canvas>
   <div id="ui"></div>
   <div id="loading">
-    <i class="last" style="--c:#fff0b8"></i>
-    <i style="--n:4;--d:13;--c:#f6a821"></i>
-    <i style="--n:3;--d:24;--c:#e0662b"></i>
-    <i style="--n:2;--d:35;--c:#b8452f"></i>
-    <i style="--n:1;--d:46;--c:#8a5a44"></i>
-    <i style="--n:0;--d:57;--c:#dfe9e4"></i>
-    <div><strong>Window Through the Earth</strong><span role="progressbar" aria-label="Opening the window" aria-valuemin="0" aria-valuemax="100">Cutting the hole</span><br><button type="button" hidden>Skip the wait</button></div>
+    <i class="hole"></i><i class="dial"></i>
+    <div><strong>Window Through the Earth</strong><span role="progressbar" aria-label="Opening the window" aria-valuemin="0" aria-valuemax="100">0%</span><button type="button" hidden>Skip the wait</button></div>
   </div>
-  <noscript><p style="position:fixed;inset:auto 0 0;z-index:11;margin:0;padding:20px;background:#dfe9e4;color:#17323a;font:18px Georgia,serif;text-align:center">This window needs JavaScript to open. Turn it on and reload the page.</p></noscript>
+  <noscript><p style="position:fixed;inset:auto 0 0;z-index:11;margin:0;padding:20px;background:#14110f;color:#f1ebdf;font:18px Arial,sans-serif;text-align:center">This window needs JavaScript to open. Turn it on and reload the page.</p></noscript>
   <script type="module" src="/src/main.js"></script>
 </body>
 </html>

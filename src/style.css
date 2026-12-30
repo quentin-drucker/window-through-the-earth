@@ -1,4 +1,4 @@
-html, body { margin: 0; height: 100%; overflow: hidden; background: #17323a; overscroll-behavior: none; }
+html, body { margin: 0; height: 100%; overflow: hidden; background: #14110f; overscroll-behavior: none; }
 #scene, #floor { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
 #floor { object-fit: cover; }
 #floor[hidden] { display: none; }

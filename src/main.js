@@ -58,7 +58,7 @@ function moveFall(dt) {
   const way = mode === 'falling' ? 1 : -1, before = fall; fall = clamp(fall + way * dt / duration(), 0, 1);
   if (before < .4 && fall >= .4) tunnel.face(look.yaw);
   if (gentle()) canvas.style.opacity = smooth(0, .45, Math.abs(fall - .5));
-  if (fall === 1) { setMode('there'); sound.land(place.biome); if (sensing) ui.toast('You are standing there. Turn around, or raise your phone to look up.'); }
+  if (fall === 1) { setMode('there'); sound.land(place.biome); }
   if (fall === 0) setMode('looking');
 }
 
@@ -98,6 +98,11 @@ function photoLabel() {
   const { at, sea } = tunnel.photo; if (sea) return 'A simulated sea under a photographed sky';
   if (!at) return 'A similar landscape, photographed elsewhere';
   const near = whatIsAt(at[0], at[1]).nearest; return `A similar landscape, photographed near ${near.name}, ${near.country}`;
+}
+// On upright screens the plates cover the top and bottom, so the hole is centered in what they leave free.
+function findMiddle() {
+  const above = document.querySelector('.here')?.getBoundingClientRect(), below = document.querySelector('.depth')?.getBoundingClientRect();
+  tunnel.setMiddle(innerHeight > innerWidth && above?.height && below?.height ? 1 - (above.bottom + below.top - 44) / innerHeight : 0); // 44: a tip line
 }
 function setAir(light, layers) {
   sound.setView({ dip: aim.dip, layer: layers ? DEPTHS[Math.max(...layers.map(l => DEPTHS.indexOf(l.id)))] : 'crust', biome: place?.biome ?? 'grass',
@@ -241,7 +246,7 @@ function frame(now) {
   open += (want - open) * (1 - Math.exp(-dt * (want ? 3.2 : 7)));
   moveFall(dt);
   there.setFromAxisAngle(UP, look.yaw * rad).multiply(turned.setFromAxisAngle(ahead.set(1, 0, 0), look.pitch * rad)); 
-  if ((sinceRead += dt) > .1) { sinceRead = 0; read(); }
+  if ((sinceRead += dt) > .1) { sinceRead = 0; read(); findMiddle(); }
   tunnel.draw(dt, { world, axis, open, fall, there });
   // Slow phones get fewer pixels rather than fewer frames.
   slow = slow * .97 + (real > .024 && real < .2 ? 1 : 0) * .03;

@@ -32,7 +32,7 @@ export const smooth = (a, b, v) => { const t = clamp((v - a) / (b - a)); return 
 const FRAGMENT = /* glsl */`
 precision highp float; precision highp sampler2D;
 in vec2 at01; out vec4 result;
-uniform vec3 eye; uniform mat3 look, toWorld; uniform vec2 tanFov, videoFit, facing; uniform float pixel;
+uniform vec3 eye; uniform mat3 look, toWorld; uniform vec2 tanFov, videoFit, facing, shift; uniform float pixel;
 uniform float time, len, open, plug, fish, daylight, wet, cloud, water, isVideo, envMix, through, arrive, glow, gainA, gainB;
 uniform vec3 floorUp, roomLight, skyLight, hot, tintA, tintB; uniform float hSoil;
 uniform sampler2D strata, room, envA, envB, video, wood, woodRelief, soil, soilRelief, rock, rockRelief, crackRelief;
@@ -85,7 +85,7 @@ vec3 outside(vec3 d, float spread, vec3 from) {
 
 // --- Your side: the room, or the live camera
 vec3 feed(vec3 p) { // where a point on the floor shows up in the camera picture
-  vec3 q = transpose(look) * (p - eye); vec2 s = q.xy / max(-q.z, .001) / tanFov * .5; return lin(texture(video, clamp(s * videoFit + .5, .002, .998)).rgb);
+  vec3 q = transpose(look) * (p - eye); vec2 s = q.xy / max(-q.z, .001) / tanFov * .5; return lin(texture(video, clamp((s + shift * .5) * videoFit + .5, .002, .998)).rgb);
 }
 vec3 room3(vec3 d, vec3 p, float r) {
   vec3 w = toWorld * d; vec3 far = pano(room, w, 1.) * .92; float down = -w.y;
@@ -164,7 +164,7 @@ vec3 bore(vec3 o, vec3 d, float gone, float spread) {
 }
 
 void main() {
-  vec3 d = normalize(look * vec3((at01 * 2. - 1.) * tanFov, -1.)); vec3 c;
+  vec3 d = normalize(look * vec3((at01 * 2. - 1. - shift) * tanFov, -1.)); vec3 c;
   if (eye.y > len) {                                          // standing on the other side
     c = outside(d, 1., eye - vec3(0., len, 0.));
     if (d.y < 0.) { vec3 q = eye + d * ((len - eye.y) / d.y); float r = length(q.xz), w = fwidth(r) * 1.2 + .002;
@@ -192,14 +192,14 @@ const VERTEX = 'out vec2 at01; void main() { at01 = position.xy * .5 + .5; gl_Po
 
 // Film response, speed blur, rain and grain. The live camera picture passes through nearly untouched.
 const FINISH = {
-  uniforms: { tDiffuse: { value: null }, time: { value: 0 }, speed: { value: 0 }, rain: { value: 0 }, snow: { value: 0 }, aspect: { value: 1 }, dark: { value: 0 } },
+  uniforms: { tDiffuse: { value: null }, time: { value: 0 }, speed: { value: 0 }, rain: { value: 0 }, snow: { value: 0 }, aspect: { value: 1 }, dark: { value: 0 }, shift: { value: new THREE.Vector2() } },
   vertexShader: 'varying vec2 vUv; void main() { vUv = uv; gl_Position = vec4(position.xy, 0., 1.); }',
-  fragmentShader: /* glsl */`uniform sampler2D tDiffuse; uniform float time, speed, rain, snow, aspect, dark; varying vec2 vUv;
+  fragmentShader: /* glsl */`uniform sampler2D tDiffuse; uniform float time, speed, rain, snow, aspect, dark; uniform vec2 shift; varying vec2 vUv;
     float hash(vec2 p) { p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
     vec3 film(vec3 x) { x *= .82; return clamp((x * (2.51 * x + .03)) / (x * (2.43 * x + .59) + .14), 0., 1.); }
     void main() {
       vec2 c = vUv - .5; vec4 s = texture2D(tDiffuse, vUv);
-      if (speed > .01) { for (int i = 1; i < 7; i++) s += texture2D(tDiffuse, .5 + c * (1. - speed * .11 * (float(i) + hash(vUv * 713. + time)) / 7.)); s /= 7.; }
+      if (speed > .01) { vec2 mid = .5 + shift * .5; for (int i = 1; i < 11; i++) s += texture2D(tDiffuse, mid + (vUv - mid) * (1. - speed * .055 * (float(i) + hash(vUv * 713. + time) - .5) / 10.)); s /= 11.; }
       vec3 col = mix(pow(film(s.rgb), vec3(1. / 2.2)), pow(clamp(s.rgb, 0., 1.), vec3(1. / 2.2)), clamp(s.a, 0., 1.));
       for (int i = 0; i < 3; i++) { if (rain + snow < .01) break; float k = float(i), z = 1. + k * .8; vec2 q = vec2(c.x * aspect, c.y);
         if (snow > .01) { q = q * z * 9. + vec2(sin(time * .6 + k * 2. + c.y * 5.) * .5, time * (.9 + k * .2)); vec2 id = floor(q), f = fract(q) - .5 - (vec2(hash(id), hash(id + 7.)) - .5) * .7; col += (1. - dark * .7) * .75 * snow * smoothstep(.09, .02, length(f)) * step(.45, hash(id + 3.)); }
@@ -218,7 +218,7 @@ export function createTunnel(canvas) {
   strata.minFilter = strata.magFilter = THREE.LinearFilter;
   const v3 = (...a) => ({ value: new THREE.Vector3(...a) }), f1 = value => ({ value });
   const u = {
-    eye: v3(), look: { value: new THREE.Matrix3() }, toWorld: { value: new THREE.Matrix3() }, tanFov: { value: new THREE.Vector2(1, 1) }, videoFit: { value: new THREE.Vector2(1, 1) }, facing: { value: new THREE.Vector2(1, 0) }, pixel: f1(.001),
+    eye: v3(), look: { value: new THREE.Matrix3() }, toWorld: { value: new THREE.Matrix3() }, tanFov: { value: new THREE.Vector2(1, 1) }, videoFit: { value: new THREE.Vector2(1, 1) }, facing: { value: new THREE.Vector2(1, 0) }, shift: { value: new THREE.Vector2() }, pixel: f1(.001),
     time: f1(0), len: f1(SHORT), open: f1(0), plug: f1(0), fish: f1(0), daylight: f1(1), wet: f1(0), cloud: f1(.2), water: f1(0), isVideo: f1(0), envMix: f1(0), through: f1(0), arrive: f1(0), glow: f1(0), gainA: f1(1), gainB: f1(1),
     floorUp: v3(0, -1, 0), roomLight: v3(.9, .87, .84), skyLight: v3(1, 1, 1), hot: v3(), tintA: v3(1, 1, 1), tintB: v3(1, 1, 1), hSoil: f1(.42),
     strata: { value: strata }, room: { value: blank }, envA: { value: blank }, envB: { value: blank }, video: { value: blank },
@@ -256,7 +256,7 @@ export function createTunnel(canvas) {
     fading = false; if (wanted) { const w = wanted; wanted = null; show(...w); }
   }
 
-  let biome = 'sea', altitude = 40, zoom = 1, view = { w: 1, h: 1 }, wetGoal = 0, cloudGoal = .2, rainKind = 'rain', plug = 0, plugSpeed = 0, plugTime = 0, plugFrom = 0, drilled = false, seen = null, feedAt = 0, feedTexture = null, lastTravel = 0;
+  let middle = null, biome = 'sea', altitude = 40, zoom = 1, view = { w: 1, h: 1 }, wetGoal = 0, cloudGoal = .2, rainKind = 'rain', plug = 0, plugSpeed = 0, plugTime = 0, plugFrom = 0, drilled = false, seen = null, feedAt = 0, feedTexture = null, lastTravel = 0;
   const goal = new Float32Array(STRATA * 4), skyGoal = new THREE.Vector3(1, 1, 1), roomGoal = new THREE.Vector3(.9, .87, .84);
   const tiny = Object.assign(document.createElement('canvas'), { width: 4, height: 4 }).getContext('2d', { willReadFrequently: true });
   const DOWN = new THREE.Vector3(0, -1, 0), UP = new THREE.Vector3(0, 1, 0), FLIP = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), Math.PI);
@@ -300,6 +300,8 @@ export function createTunnel(canvas) {
     /** What the picture of the far side really shows. */
     get photo() { return { ...photos[currentScene().name], sea: biome === 'sea' }; },
     setZoom(z) { zoom = clamp(z, .7, 1.8); return zoom; },
+    /** Where the middle of the uncovered part of the screen is, from -1 to 1 (up is positive). */
+    setMiddle(y) { middle = y; },
     resize(w, h, ratio) {
       view = { w, h }; renderer.setPixelRatio(1); const W = Math.round(w * ratio), H = Math.round(h * ratio);
       renderer.setSize(W, H, false); composer.setPixelRatio(1); composer.setSize(W, H); bloom.setSize(W / 2, H / 2);
@@ -358,7 +360,8 @@ export function createTunnel(canvas) {
       u.through.value = fall > 0 && camera.position.dot(n) < .45 ? 1 : 0;
 
       const speed = Math.abs(travel - lastTravel) / Math.max(dt, .001); lastTravel = travel;
-      const F = finish.uniforms; F.time.value = u.time.value; F.speed.value = lerp(F.speed.value, clamp(speed * 1.6), .3); F.aspect.value = aspect; F.dark.value = altitude < -6 ? 1 : 0;
+      u.shift.value.y = lerp(u.shift.value.y, middle ?? 0, Math.min(1, dt * 5));
+      const F = finish.uniforms; F.shift.value.copy(u.shift.value); F.time.value = u.time.value; F.speed.value = lerp(F.speed.value, clamp(speed * 1.6), .3); F.aspect.value = aspect; F.dark.value = altitude < -6 ? 1 : 0;
       F.rain.value = lerp(F.rain.value, rainKind === 'rain' ? wetGoal * up : 0, slow); F.snow.value = lerp(F.snow.value, rainKind === 'snow' ? wetGoal * up : 0, slow);
       composer.render(dt);
     },
