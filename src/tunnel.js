@@ -1,432 +1,355 @@
-// The paper tunnel book. Everything lives in "tunnel space": the hole in your floor is at y = 0, the line
-// of sight runs along +y, and the far exit is at y = length, where +y is the other side's own "up".
+// The view through the planet, traced one sight line per pixel. Everything is in "tunnel space": the bore is a cylinder of
+// radius 1 around the y axis, your floor crosses it at y = 0, and it comes out at y = len, where +y is the other side's own "up".
 import * as THREE from 'three';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
+import photos from './photos.json' with { type: 'json' };
 
-THREE.ColorManagement.enabled = false; // colors are picked by eye in sRGB and written straight out
+THREE.ColorManagement.enabled = false; // the shaders decode and encode color themselves
 
-const RINGS = 38, EYE = 2.9, SHORT = 4.1, LONG = 95, LAYERS = 4;
-const COLORS = {
-  turf: '#5f8f4e', soil: '#6b4230', crust: '#8a5a44', 'upper-mantle': '#b8452f', 'lower-mantle': '#e0662b',
-  'outer-core': '#f6a821', 'inner-core': '#fff0b8',
+const EYE = 2.9, SHORT = 4.3, LONG = 95, STRATA = 256;
+const HEAT = { crust: .02, 'upper-mantle': .36, 'lower-mantle': .56, 'outer-core': .82, 'inner-core': 1 };
+// Which photograph stands in for each kind of place by day, with a low sun, and at night. [name, brightness]
+const SCENES = {
+  city: [['canary_wharf', 1], ['canary_wharf', .5], ['shanghai_bund', .13]],
+  forest: [['je_gray_02', .8], ['spruit_sunrise', .7], ['kloppenheim_02', .16]],
+  grass: [['rooitou_park', 1], ['spruit_sunrise', .75], ['kloppenheim_02', .16]],
+  desert: [['goegap', .9], ['goegap', .45], ['rogland_clear_night', .2]],
+  mountain: [['table_mountain_1', 1], ['table_mountain_1', .55], ['rogland_clear_night', .2]],
+  ice: [['winter_lake_01', 1.5], ['winter_lake_01', .8], ['winter_lake_01', .12]],
+  sea: [['kloofendal_48d_partly_cloudy_puresky', 1], ['belfast_sunset_puresky', .8], ['kloppenheim_02', .16]],
 };
-// How each layer's paper is cut: 0 grass blades, 1 rough rock, 2 slow rolling mantle, 3 liquid waves.
-const CUTS = { turf: 0, soil: 1, crust: 1, 'upper-mantle': 2, 'lower-mantle': 2, 'outer-core': 3, 'inner-core': 3 };
-const BIOMES = ['city', 'forest', 'desert', 'grass', 'ice', 'sea', 'mountain'];
-// Four cut-out layers from the nearest to the farthest, then the ground they stand on.
-const SCENERY = {
-  city: ['#2c4a57', '#47697a', '#6f93a0', '#9db8bf', '#7d8a86'],
-  forest: ['#1f4a3a', '#33684c', '#5b8a66', '#94b39a', '#4a7550'],
-  desert: ['#b0603a', '#cd8248', '#e0a566', '#ecc692', '#d99a5b'],
-  grass: ['#4d7d3f', '#6f9c4e', '#94b566', '#b9cc92', '#79a352'],
-  ice: ['#7fb0c4', '#a4cad6', '#c6e0e6', '#dfeff1', '#e4f1f2'],
-  sea: ['#14586b', '#1f7488', '#3f96a3', '#7dbabd', '#17667a'],
-  mountain: ['#3b4a55', '#56697a', '#7d91a0', '#a9b9c2', '#66786a'],
-};
+// Where in each photograph the best view is, as a fraction of the full turn, so you land facing it.
+const BEST = { canary_wharf: .14, shanghai_bund: .59, je_gray_02: .4, rooitou_park: .33, spruit_sunrise: .36, kloppenheim_02: .5, goegap: .22, rogland_clear_night: .8, table_mountain_1: .3, winter_lake_01: .5, kloofendal_48d_partly_cloudy_puresky: .33, belfast_sunset_puresky: .5 };
+const file = name => `${import.meta.env?.BASE_URL ?? './'}photos/${name}.webp`;
 
-const NOISE = /* glsl */`
-  float hash(float n) { return fract(sin(n * 127.1) * 43758.5453); }
-  float hash2(vec2 p) { p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
-  float noise(vec2 p) {
-    vec2 i = floor(p), f = fract(p); f = f * f * (3. - 2. * f);
-    return mix(mix(hash2(i), hash2(i + vec2(1, 0)), f.x), mix(hash2(i + vec2(0, 1)), hash2(i + 1.), f.x), f.y);
-  }
-  float fbm(vec2 p) { return noise(p) * .55 + noise(p * 2.1 + 7.) * .3 + noise(p * 4.3 + 3.) * .15; }
-  float grain(vec2 p) { return (noise(p * 90.) - .5) * .05 + (noise(vec2(p.x * 14., p.y * 160.)) - .5) * .045; }
-`;
-
-const EDGE = /* glsl */`
-  uniform float time;
-  // Radius of the cut edge of one ring. Whole-number frequencies keep it seamless around the circle.
-  float edge(float a, float seed, float cut) {
-    float s = seed * 6.283, r;
-    if (cut < .5) r = .03 * sin(a * 3. + s) - .06 * abs(fract(a * 14.0056 + seed) - .5) * (1. + hash(floor(a * 14.0056 + seed)));
-    else if (cut < 1.5) r = .035 * sin(a * 5. + s) + .024 * sin(a * 13. + s * 2.) + .014 * sin(a * 29. + s * 3.);
-    else if (cut < 2.5) r = .05 * sin(a * 4. + s + time * .1) + .032 * sin(a * 9. - s + time * .07);
-    else r = .034 * sin(a * 7. + s + time * .45) + .02 * sin(a * 12. - s * 2. - time * .6);
-    return 1. + r;
-  }
-`;
-
-const mod = (a, n) => ((a % n) + n) % n;
 const lerp = (a, b, t) => a + (b - a) * t;
 const clamp = (v, a = 0, b = 1) => Math.min(b, Math.max(a, v));
 export const smooth = (a, b, v) => { const t = clamp((v - a) / (b - a)); return t * t * (3 - 2 * t); };
 
-/** What the sky looks like for a sun altitude in degrees. */
-function skyColors(alt, cloud) {
-  const stops = [
-    [-18, '#0b1626', '#13263a', .26], [-8, '#152b45', '#3a4a68', .36], [-2, '#33507a', '#d9785a', .6],
-    [4, '#5b8fb0', '#f3b27a', .85], [14, '#4f9cc0', '#bfe0de', 1], [90, '#3488b8', '#a9d8e2', 1.06]];
-  let i = 0; while (i < stops.length - 2 && alt > stops[i + 1][0]) i++;
-  const a = stops[i], b = stops[i + 1], t = clamp((alt - a[0]) / (b[0] - a[0]));
-  const mix = k => new THREE.Color(a[k]).lerp(new THREE.Color(b[k]), t);
-  const top = mix(1), low = mix(2), light = lerp(a[3], b[3], t), gray = new THREE.Color('#9fb0b5').multiplyScalar(light);
-  return { top: top.lerp(gray, cloud * .6), low: low.lerp(gray, cloud * .55), light: light * (1 - cloud * .16) };
+const FRAGMENT = /* glsl */`
+precision highp float; precision highp sampler2D;
+in vec2 at01; out vec4 result;
+uniform vec3 eye; uniform mat3 look, toWorld; uniform vec2 tanFov, videoFit, facing; uniform float pixel;
+uniform float time, len, open, plug, fish, daylight, wet, cloud, water, isVideo, envMix, through, arrive, glow, gainA, gainB;
+uniform vec3 floorUp, roomLight, skyLight, hot, tintA, tintB; uniform float hSoil;
+uniform sampler2D strata, room, envA, envB, video, wood, woodRelief, soil, soilRelief, rock, rockRelief, crackRelief;
+const float PI = 3.14159265, HOLE = 1.;
+
+float hash(vec2 p) { p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
+float noise(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3. - 2. * f);
+  return mix(mix(hash(i), hash(i + vec2(1, 0)), f.x), mix(hash(i + vec2(0, 1)), hash(i + 1.), f.x), f.y); }
+float fbm(vec2 p) { float s = 0., a = .5; for (int i = 0; i < 4; i++) { s += a * noise(p); p = mat2(1.6, 1.2, -1.2, 1.6) * p + 7.3; a *= .5; } return s; }
+vec3 lin(vec3 c) { return pow(c, vec3(2.2)); }
+vec3 photo(vec3 c) { c = lin(c); return min(c / max(1. - c, .02), 6.); }
+
+// Colors of incandescent rock, from the first dull red to white.
+vec3 incandescent(float h) {
+  vec3 c = mix(vec3(.55, .02, .003), vec3(1., .13, .012), smoothstep(.2, .5, h));
+  c = mix(c, vec3(1., .34, .05), smoothstep(.5, .75, h)); c = mix(c, vec3(1., .66, .28), smoothstep(.75, .92, h));
+  return mix(c, vec3(1., .93, .82), smoothstep(.92, 1., h)) * (.1 + 2.5 * h * h * h);
+}
+vec2 sphere(vec3 d) { return vec2(atan(d.z, d.x + 1e-6) / (2. * PI) + .5, .5 + asin(clamp(d.y, -1., 1.)) / PI); }
+vec3 pano(sampler2D t, vec3 d, float spread) {
+  float w = float(textureSize(t, 0).x); return photo(textureLod(t, sphere(d), log2(max(spread * pixel * w / (2. * PI), 1.))).rgb);
 }
 
-export function createTunnel(canvas) {
-  const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true, stencil: true, powerPreference: 'high-performance' });
-  renderer.setClearColor(0, 0);
-  renderer.outputColorSpace = THREE.LinearSRGBColorSpace;
-  const scene = new THREE.Scene(), camera = new THREE.PerspectiveCamera(50, 1, .02, 400);
-  const shared = {
-    time: { value: 0 }, len: { value: SHORT }, open: { value: 0 }, skyTop: { value: new THREE.Color() }, skyLow: { value: new THREE.Color() },
-    light: { value: 1 }, night: { value: 0 }, pop: { value: 0 }, cloud: { value: .2 }, sunDir: { value: new THREE.Vector3(0, 1, 0) },
-  };
-  const material = (o, uniforms = {}) => new THREE.ShaderMaterial({ ...o, uniforms: { ...shared, ...uniforms } });
-  const inHole = { stencilWrite: true, stencilFunc: THREE.EqualStencilFunc, stencilRef: 1, stencilZPass: THREE.KeepStencilOp };
-  const masked = [];
-  const hidden = m => { masked.push(m); return m; };
+// --- The far side
+vec3 grade(vec3 c) {
+  float l = dot(c, vec3(.21, .72, .07)), flatL = .72 * l / (1. + .75 * l); // under cloud: no sun, soft contrast, little color
+  return mix(c, mix(vec3(flatL) * vec3(.95, 1., 1.05), c * flatL / max(l, .001), .38), cloud);
+}
+vec3 air(vec3 d, float spread) {
+  d.xz = mat2(facing.x, facing.y, -facing.y, facing.x) * d.xz;
+  vec3 a = pano(envA, d, spread) * gainA * tintA, b = pano(envB, d, spread) * gainB * tintB;
+  vec3 c = mix(a, b, envMix); return grade(c / (1. + max(dot(c, vec3(.21, .72, .07)) - .6, 0.) * .5)); // the sky keeps its detail, as in a well exposed photo
+}
+vec3 sea(vec3 d, float spread, vec3 from) {
+  float t = from.y / max(-d.y, .012); vec2 p = from.xz + d.xz * t; float far = smoothstep(3., 160., t);
+  vec2 slope = vec2(0.); float a = .3, f = .42, turn = 0.; int steps = int(mix(15., 5., far));
+  for (int i = 0; i < steps; i++) { vec2 w = vec2(cos(turn), sin(turn)); float x = dot(p, w) * f + time * sqrt(f) * 1.15 + float(i) * 1.7, e = exp(sin(x) - 1.);
+    slope += w * e * cos(x) * a * f; p += w * e * cos(x) * a * .22; a *= .8; f *= 1.27; turn += 2.39996; }
+  slope *= mix(.95, .12, far);
+  vec3 n = normalize(vec3(-slope.x, 1., -slope.y)), r = reflect(d, n); r.y = abs(r.y) + .05; r = normalize(r);
+  float fresnel = .02 + .98 * pow(1. - max(dot(-d, n), 0.), 5.); float foam = smoothstep(.62, .95, length(slope)) * (1. - far) * noise(p * 5.) ;
+  vec3 deep = vec3(.006, .045, .07) * dot(skyLight, vec3(.45)) + vec3(.01, .11, .11) * skyLight * max(slope.x + .12, 0.) * .5;
+  vec3 c = mix(deep, air(r, spread * 3. + 14.), clamp(fresnel, 0., 1.)); c = mix(c, skyLight * .5, foam * .5);
+  return mix(c, air(normalize(vec3(d.x, .05, d.z)), spread + 8.), smoothstep(140., 900., t));
+}
+vec3 outside(vec3 d, float spread, vec3 from) {
+  if (water > .5 && d.y < 0.) return sea(d, spread, from);
+  return air(water > .5 ? normalize(vec3(d.x, d.y * .96 + .05, d.z)) : d, spread); // lifted, to leave the photograph's own land below the horizon
+}
 
-  // --- Your floor: paper boards that slide by as you turn
-  const floorMat = material({
-    side: THREE.BackSide, depthWrite: false, depthTest: false,
-    vertexShader: `uniform mat3 toWorld; varying vec3 d; void main() { d = toWorld * position; gl_Position = projectionMatrix * vec4(mat3(viewMatrix) * position, 1.); }`,
-    fragmentShader: /* glsl */`varying vec3 d; ${NOISE}
-      void main() {
-        vec3 v = normalize(d), col; float down = -v.y;
-        vec2 p = v.xz / max(down, .03) * 2.2;
-        float row = floor(p.x), plank = floor(p.y * .28 + hash(row) * 7.), id = hash(row * 3.7 + plank * 11.3);
-        vec2 f = vec2(fract(p.x), fract(p.y * .28 + hash(row) * 7.));
-        col = mix(vec3(.105, .235, .262), vec3(.15, .315, .335), id);
-        float g = noise(vec2(p.x * 16. + noise(p * vec2(1.5, .5)) * 5., p.y * .7 + id * 40.));
-        col += (g - .5) * .045 + grain(p * .25);
-        float gap = min(f.x, 1. - f.x), end = min(f.y, 1. - f.y) * 3.5, w = fwidth(p.x) + .012;
-        float seam = min(smoothstep(0., w * 2., gap), smoothstep(0., w * 2., end));
-        col *= mix(.5, 1., seam); col += .05 * smoothstep(.09, .02, f.x) * seam;
-        float far = smoothstep(.34, .04, down);
-        // Above the skirting board: striped wallpaper
-        float a = atan(v.x, v.z) * 11.459, stripe = smoothstep(.47, .5, abs(fract(a) - .5)) + step(.0, sin(a * 3.14159)) * .35;
-        vec3 wall = mix(vec3(.12, .26, .29), vec3(.155, .32, .345), stripe) + grain(v.xy * 3.);
-        wall = mix(vec3(.09, .19, .21), wall, smoothstep(-.02, -.012, v.y));
-        col = mix(col * mix(1., .72, far), wall, smoothstep(-.105, -.1, v.y));
-        gl_FragColor = vec4(col, 1.);
-      }`,
-  }, { toWorld: { value: new THREE.Matrix3() } });
-  const floor = new THREE.Mesh(new THREE.SphereGeometry(10, 32, 24), floorMat);
-  floor.renderOrder = -10; floor.frustumCulled = false; scene.add(floor);
+// --- Your side: the room, or the live camera
+vec3 feed(vec3 p) { // where a point on the floor shows up in the camera picture
+  vec3 q = transpose(look) * (p - eye); vec2 s = q.xy / max(-q.z, .001) / tanFov * .5; return lin(texture(video, clamp(s * videoFit + .5, .002, .998)).rgb);
+}
+vec3 room3(vec3 d, vec3 p, float r) {
+  vec3 w = toWorld * d; vec3 far = pano(room, w, 1.) * .92; float down = -w.y;
+  if (down < .16) return far;
+  vec2 q = w.xz / down * 1.55; float near = smoothstep(.2, .42, down);
+  vec2 t = q * .62; vec3 col = lin(texture(wood, t).rgb), rel = texture(woodRelief, t).rgb;
+  vec3 n = normalize(vec3((rel.r - .5) * 1.6, 1., (rel.g - .5) * 1.6)), v = -w;
+  vec3 refl = reflect(w, n); vec3 irr = pano(room, normalize(vec3(-q.x * .3, 1., -q.y * .3)), 700.) * .55 + pano(room, vec3(.35, .5, -.79), 500.) * .35;
+  vec3 near3 = col * vec3(.84, .77, .73) * irr * 1.75 + pano(room, refl, 70.) * (.025 + .3 * pow(1. - max(dot(v, n), 0.), 5.)) * (1.2 - rel.b * .4);
+  return mix(far, near3 * mix(.82, 1.06, rel.b), near);
+}
+vec3 floorAt(vec3 d, vec3 p, float r) { return isVideo > .5 ? feed(p) : room3(d, p, r); }
 
-  // --- The hole: a stencil the size of the opening, and the torn paper lip around it
-  // The disc's middle point has no angle: atan(0, 0) is garbage on some phones and erased the whole hole, hence the 1e-6.
-  const rimVertex = /* glsl */`${NOISE}${EDGE} uniform float open; attribute float lip; varying float vLip; varying vec2 vP;
+// --- The wall of the bore
+vec3 wall(vec3 p, vec3 d, float dist, float depth) {
+  float a = atan(p.z, p.x), s = clamp(p.y / len, 0., 1.), R = dot(p.xz, p.xz);
+  vec2 round0 = vec2(cos(a), sin(a)); float wob = (noise(round0 * 1.4 + 9.) - .5) * .06 + (noise(round0 * 4.5 + p.y * 3.) - .5) * .02;
+  float band = min(depth, len - p.y); // distance from the nearer surface
+  vec4 st = texture(strata, vec2(clamp(s + wob * .35 * smoothstep(0., .1, s) * smoothstep(1., .9, s) * 4.1 / len, 0., 1.), .5));
+  float heat = st.r, molten = st.b, dirt = 1. - smoothstep(-.05, .05, band - hSoil + wob * 1.6);
+  // Texture steps by hand, so the wrap-around of the angle leaves no seam.
+  vec3 px = dFdx(p), py = dFdy(p); vec2 gx = vec2((p.x * px.z - p.z * px.x) / R, px.y), gy = vec2((p.x * py.z - p.z * py.x) / R, py.y);
+  vec2 k = vec2(4. / (2. * PI), .62), t = vec2(a + p.y * .21, p.y) * k; gx.x += gx.y * .21; gy.x += gy.y * .21; gx *= k; gy *= k; // twisted, so repeats never line up into rays
+  vec3 axisDir = vec3(0., 1., 0.), side = vec3(-sin(a), 0., cos(a)), inward = vec3(-cos(a), 0., -sin(a));
+  float hr = textureGrad(rockRelief, t, gx, gy).b; vec2 slide = vec2(dot(d, side), dot(d, axisDir)) / max(-dot(d, inward), .3) * k * (hr - .5) * -.07; t += slide;
+  vec3 rel = mix(textureGrad(rockRelief, t, gx, gy).rgb, textureGrad(soilRelief, t, gx, gy).rgb, dirt);
+  vec3 base = mix(lin(textureGrad(rock, t, gx, gy).rgb) * vec3(1.02, .98, .95) * 1.25, lin(textureGrad(soil, t, gx, gy).rgb) * 1.1, dirt);
+  float beds = .86 + .22 * noise(vec2(p.y * 7. + wob * 26., 2.)) + .12 * noise(vec2(p.y * 31. + wob * 60., 5.)); base *= mix(beds, 1., dirt);
+  vec3 n = normalize(inward + side * (rel.r - .5) * 2.1 + axisDir * (rel.g - .5) * 2.1);
+  n = normalize(n + axisDir * .05 * sin(p.y * 74. + a) * (1. - molten)); // the drill's faint spiral
+  float slab = .13, inSlab = 1. - smoothstep(slab - .004, slab + .004, depth);
+  if (inSlab > 0. && isVideo < 2.) { // the cut edge of the floor itself: boards on concrete
+    float ply = step(depth, .045); vec3 cut = mix(vec3(.15, .145, .135) * (.6 + .8 * noise(vec2(a * 60., depth * 260.))), vec3(.36, .2, .1) * (.7 + .5 * noise(vec2(a * 9., depth * 420.))), ply);
+    base = mix(base, cut * .8, inSlab); n = normalize(mix(n, inward, inSlab)); heat *= 1. - inSlab; }
+
+  float fall0 = 1. / (1. + depth * depth * 2.6), fall1 = 1. / (1. + pow(max(len - p.y, 0.), 2.) * 2.2);
+  vec3 up = normalize(vec3(-p.x * .7, -1., -p.z * .7)), on = normalize(vec3(-p.x * .7, 1., -p.z * .7));
+  vec3 light = roomLight * fall0 * (.32 + 1.15 * max(dot(n, up), 0.)) + skyLight * fall1 * (.25 + 1.1 * max(dot(n, on), 0.));
+  float ahead = texture(strata, vec2(min(s + .5 / len, 1.), .5)).r, back = texture(strata, vec2(max(s - .5 / len, 0.), .5)).r;
+  light += incandescent(ahead) * .1 * (.4 + max(dot(n, on), 0.)) + incandescent(back) * .1 * (.4 + max(dot(n, up), 0.));
+  float ao = .45 + .55 * smoothstep(.1, .75, rel.b); vec3 c = base * mix(vec3(1.), vec3(.32, .27, .25), smoothstep(.1, .5, heat)) * light * ao;
+  // Heat shows first in the cracks, then the whole face glows, then it flows.
+  float patch0 = noise(round0 * 1.5 + p.y * vec2(1.3, -.9) + 20.), crack = textureGrad(crackRelief, vec2(t.x, t.y * .8) + rel.rg * .05, gx, gy).b;
+  float seam = exp(-crack * mix(11., 4.5, patch0 * heat)) * smoothstep(.75 - heat * .9, 1.1 - heat * .6, patch0 + .35 * (1. - rel.b) + .15);
+  float pulse = .85 + .3 * noise(round0 * 1.7 + vec2(p.y * .8 - time * .12));
+  vec3 stone = incandescent(min(heat + .2 * seam, .78)) * seam * 2.6 * smoothstep(.1, .4, heat) + incandescent(heat) * smoothstep(.2, .8, heat) * (.08 + 1.5 * pow(1. - rel.b, 2.2)) * (.35 + 1.1 * patch0) * pulse;
+  vec2 m = vec2(cos(a) * 1.6 + sin(a) * 1.1, sin(a) * 1.6) * 1.3 + vec2(p.y * .5, p.y * 1.7); float tt = time * .07;
+  vec2 warp = vec2(fbm(m + tt), fbm(m + 5.2 - tt)); float flow = fbm(m * 1.4 + warp * 2.6 + vec2(tt, -tt * 1.7)), fine = fbm(m * 5. + warp * 6.);
+  float skin = smoothstep(.36, .7, flow + (fine - .5) * .22);
+  vec3 liquid = incandescent(clamp(heat - skin * .42 + (fine - .5) * .12, 0., 1.)) * mix(1.1, .42, skin); liquid *= mix(1., .8 + .5 * fine, smoothstep(.93, 1., heat));
+  c = mix(c + stone, liquid, molten);
+  // Glowing haze between you and the wall
+  float haze = 1. - exp(-dist * mix(.045, .02, smoothstep(5., 60., len))); return mix(c, hot * .5, haze * .4 * glow);
+}
+/** Inside the bore, from a point on its axis side: the wall, the falling plug, or out the other end. */
+vec3 bore(vec3 o, vec3 d, float gone, float spread) {
+  float A = dot(d.xz, d.xz) + 1e-9, B = dot(o.xz, d.xz), C = dot(o.xz, o.xz) - HOLE, t = (-B + sqrt(max(B * B - A * C, 0.))) / A;
+  vec3 p = o + d * t; float top = -dot(floorUp.xz, p.xz) / floorUp.y;
+  if (plug < len && d.y > 0.) { // the drilled-out disc of floor, dropping away
+    float tp = dot(floorUp, vec3(0., plug, 0.) - o) / dot(floorUp, d); vec3 q = o + d * tp;
+    if (tp > 0. && dot(q.xz, q.xz) < 1.) { vec3 at = q - vec3(0., plug, 0.); float e = 1. - smoothstep(.93, 1., length(q.xz)) * .6;
+      return floorAt(normalize(at - eye), at, length(at.xz)) * e / (1. + plug * plug * .5) + hot * glow * .1; }
+  }
+  if (d.y < 0. && p.y < 0.) return roomLight * (1.3 - .5 * length((o + d * (-o.y / d.y)).xz)); // looking back down: your room's ceiling
+  if (p.y < len) return wall(p, d, gone + t, p.y - top);
+  vec3 q = o + d * ((len - o.y) / d.y); float r = length(q.xz), a = atan(q.z, q.x + 1e-6), polar = min(r, 1.) * 1.665;
+  vec3 wide = vec3(cos(a) * sin(polar), cos(polar), sin(a) * sin(polar)); // the whole sky and horizon squeezed into the opening
+  vec3 c = outside(normalize(mix(wide, d, fish)), mix(spread * 11., 1., fish), vec3(0., 1.6, 0.));
+  return c * (1. - .75 * smoothstep(.9, 1., r) * (1. - fish));
+}
+
+void main() {
+  vec3 d = normalize(look * vec3((at01 * 2. - 1.) * tanFov, -1.)); vec3 c;
+  if (eye.y > len) {                                          // standing on the other side
+    c = outside(d, 1., eye - vec3(0., len, 0.));
+    if (d.y < 0.) { vec3 q = eye + d * ((len - eye.y) / d.y); float r = length(q.xz), w = fwidth(r) * 1.2 + .002;
+      c *= 1. - .6 * exp(-max(r - 1., 0.) * 7.); c += incandescent(.6) * .05 * glow * exp(-max(r - 1., 0.) * 3.);
+      if (r < 1. + w) c = mix(bore(vec3(q.xz * min(1., .999 / r), len).xzy, d, 0., 1.), c, smoothstep(1. - w, 1. + w, r)); }
+    result = vec4(c, 0.); return;
+  }
+  if (through > .5) { result = vec4(bore(eye, d, 0., 1.), 0.); return; }
+  float down = dot(floorUp, d), t = -dot(floorUp, eye) / min(down, -1e-4); vec3 p = eye + d * t; float r = length(p.xz);
+  if (down > -.004) r = 99.;
+  float raw = 0., w = fwidth(length(d.xz)) * EYE * 1.3 + .0015, cut = step(.001, open);
+  if (r > 1. - w || cut < .5) {
+    vec3 ground = down < 0. || isVideo < .5 ? floorAt(d, p, r) : lin(texture(video, clamp((at01 - .5) * videoFit + .5, .002, .998)).rgb); raw = isVideo;
+    float edge = max(r - 1., 0.);
+    ground *= 1. - cut * (.5 * exp(-edge * 26.) + .22 * exp(-edge * 5.));                          // the floor darkens where it is cut
+    ground += cut * (ground + .02) * hot * glow * open * (.5 * exp(-edge * 7.) + .07 * exp(-edge * 1.6)); // and catches the glow
+    ground += cut * roomLight * .22 * smoothstep(.012, .004, abs(edge - .009)) * (.5 + .5 * dot(normalize(p.xz), vec2(-.6, .8))); // a fine beveled edge
+    c = ground;
+  }
+  if (r < 1. + w && cut > .5) { float m = smoothstep(1. - w, 1. + w, r); vec3 q = p; q.xz *= min(1., .9995 / max(r, 1e-4)); vec3 shiver = normalize(d + glow * .006 * smoothstep(1., .55, r) * (vec3(noise(d.xz * 34. + time * 1.3), 0., noise(d.zx * 34. - time * 1.1 + 9.)) - vec3(.5, 0., .5))), hole = bore(q, shiver, t, 1.); c = r > 1. - w ? mix(hole, c, m) : hole; raw *= m; }
+  result = vec4(c, raw);
+}`.replace(/EYE/g, EYE.toFixed(2));
+
+const VERTEX = 'out vec2 at01; void main() { at01 = position.xy * .5 + .5; gl_Position = vec4(position.xy, 0., 1.); }';
+
+// Film response, speed blur, rain and grain. The live camera picture passes through nearly untouched.
+const FINISH = {
+  uniforms: { tDiffuse: { value: null }, time: { value: 0 }, speed: { value: 0 }, rain: { value: 0 }, snow: { value: 0 }, aspect: { value: 1 }, dark: { value: 0 } },
+  vertexShader: 'varying vec2 vUv; void main() { vUv = uv; gl_Position = vec4(position.xy, 0., 1.); }',
+  fragmentShader: /* glsl */`uniform sampler2D tDiffuse; uniform float time, speed, rain, snow, aspect, dark; varying vec2 vUv;
+    float hash(vec2 p) { p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
+    vec3 film(vec3 x) { x *= .82; return clamp((x * (2.51 * x + .03)) / (x * (2.43 * x + .59) + .14), 0., 1.); }
     void main() {
-      float a = atan(position.z, position.x + 1e-6), torn = .022 * sin(a * 11.) + .016 * sin(a * 23. + 1.) + .01 * sin(a * 47.);
-      float r = length(position.xz) * (1.04 + torn * (1. - lip)) * open + lip * (.075 + .03 * sin(a * 5. + 2.) + .02 * sin(a * 17.)) * smoothstep(0., .3, open);
-      vLip = lip; vP = vec2(cos(a), sin(a)) * r;
-      gl_Position = projectionMatrix * modelViewMatrix * vec4(vP.x, position.y, vP.y, 1.);
-    }`;
-  const disc = new THREE.CircleGeometry(1, 220).rotateX(Math.PI / 2);
-  disc.setAttribute('lip', new THREE.Float32BufferAttribute(new Float32Array(disc.attributes.position.count), 1));
-  const mask = new THREE.Mesh(disc, material({
-    side: THREE.DoubleSide, colorWrite: false, depthWrite: false, depthTest: false, vertexShader: rimVertex, fragmentShader: 'void main() { gl_FragColor = vec4(1.); }',
-    stencilWrite: true, stencilFunc: THREE.AlwaysStencilFunc, stencilRef: 1, stencilZPass: THREE.ReplaceStencilOp,
-  }));
-  mask.renderOrder = -9; scene.add(mask);
+      vec2 c = vUv - .5; vec4 s = texture2D(tDiffuse, vUv);
+      if (speed > .01) { for (int i = 1; i < 7; i++) s += texture2D(tDiffuse, .5 + c * (1. - speed * .11 * (float(i) + hash(vUv * 713. + time)) / 7.)); s /= 7.; }
+      vec3 col = mix(pow(film(s.rgb), vec3(1. / 2.2)), pow(clamp(s.rgb, 0., 1.), vec3(1. / 2.2)), clamp(s.a, 0., 1.));
+      for (int i = 0; i < 3; i++) { if (rain + snow < .01) break; float k = float(i), z = 1. + k * .8; vec2 q = vec2(c.x * aspect, c.y);
+        if (snow > .01) { q = q * z * 9. + vec2(sin(time * .6 + k * 2. + c.y * 5.) * .5, time * (.9 + k * .2)); vec2 id = floor(q), f = fract(q) - .5 - (vec2(hash(id), hash(id + 7.)) - .5) * .7; col += (1. - dark * .7) * .75 * snow * smoothstep(.09, .02, length(f)) * step(.45, hash(id + 3.)); }
+        else { q = vec2((q.x + q.y * .06) * z * 34., q.y * z * 1.7 + time * (4.6 + k)); vec2 id = vec2(floor(q.x), 0.); q.y += hash(id) * 9.; id.y = floor(q.y); vec2 f = fract(q); col += (1. - dark * .6) * .17 * rain * smoothstep(.09, .0, abs(f.x - .5)) * smoothstep(0., .3, f.y) * smoothstep(.55, .3, f.y) * step(.55, hash(id + 5.)); } }
+      col *= 1. - .34 * smoothstep(.35, .95, length(c * vec2(min(aspect, 1.3), min(1. / aspect, 1.3)))) * (1. - s.a * .6);
+      col += (hash(vUv * 917. + fract(time)) - .5) * .018; gl_FragColor = vec4(col, 1.);
+    }`,
+};
 
-  const band = (lift, width) => {
-    const n = 220, pos = [], lip = [], index = [];
-    for (let i = 0; i <= n; i++) {
-      const a = i / n * Math.PI * 2, x = Math.cos(a), z = Math.sin(a);
-      pos.push(x, 0, z, x * width, lift, z * width); lip.push(0, 1);
-      if (i < n) index.push(i * 2, i * 2 + 1, i * 2 + 2, i * 2 + 1, i * 2 + 3, i * 2 + 2);
-    }
-    const g = new THREE.BufferGeometry(); g.setIndex(index);
-    g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setAttribute('lip', new THREE.Float32BufferAttribute(lip, 1));
-    return g;
+export function createTunnel(canvas) {
+  const renderer = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance' });
+  renderer.outputColorSpace = THREE.LinearSRGBColorSpace; renderer.toneMapping = THREE.NoToneMapping;
+  const scene = new THREE.Scene(), flat = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1), camera = new THREE.PerspectiveCamera(50, 1, .02, 400);
+  const blank = new THREE.DataTexture(new Uint8Array([90, 100, 110, 255]), 1, 1); blank.needsUpdate = true;
+  const strataData = new Uint8Array(STRATA * 4), strataNow = new Float32Array(STRATA * 4), strata = new THREE.DataTexture(strataData, STRATA, 1);
+  strata.minFilter = strata.magFilter = THREE.LinearFilter;
+  const v3 = (...a) => ({ value: new THREE.Vector3(...a) }), f1 = value => ({ value });
+  const u = {
+    eye: v3(), look: { value: new THREE.Matrix3() }, toWorld: { value: new THREE.Matrix3() }, tanFov: { value: new THREE.Vector2(1, 1) }, videoFit: { value: new THREE.Vector2(1, 1) }, facing: { value: new THREE.Vector2(1, 0) }, pixel: f1(.001),
+    time: f1(0), len: f1(SHORT), open: f1(0), plug: f1(0), fish: f1(0), daylight: f1(1), wet: f1(0), cloud: f1(.2), water: f1(0), isVideo: f1(0), envMix: f1(0), through: f1(0), arrive: f1(0), glow: f1(0), gainA: f1(1), gainB: f1(1),
+    floorUp: v3(0, -1, 0), roomLight: v3(.9, .87, .84), skyLight: v3(1, 1, 1), hot: v3(), tintA: v3(1, 1, 1), tintB: v3(1, 1, 1), hSoil: f1(.42),
+    strata: { value: strata }, room: { value: blank }, envA: { value: blank }, envB: { value: blank }, video: { value: blank },
+    wood: { value: blank }, woodRelief: { value: blank }, soil: { value: blank }, soilRelief: { value: blank }, rock: { value: blank }, rockRelief: { value: blank }, crackRelief: { value: blank },
   };
-  const shade = new THREE.Mesh(band(0, 1.34), material({
-    side: THREE.DoubleSide, transparent: true, depthWrite: false, depthTest: false, vertexShader: rimVertex,
-    fragmentShader: 'varying float vLip; void main() { gl_FragColor = vec4(.01, .05, .06, .55 * pow(1. - vLip, 1.6)); }',
-  }));
-  const lip = new THREE.Mesh(band(0, 1), material({
-    side: THREE.DoubleSide, transparent: true, // drawn after its shadow, which is transparent too
-    depthWrite: false, depthTest: false, vertexShader: rimVertex,
-    fragmentShader: `${NOISE} varying float vLip; varying vec2 vP; void main() {
-      float curl = sin(vLip * 3.14159);
-      vec3 c = mix(vec3(.74, .83, .81), vec3(.95, .99, .97), curl) + grain(vP * 2.) * 1.6; c *= 1. - .22 * smoothstep(.75, 1., vLip);
-      c *= .88 + .12 * dot(normalize(vP), vec2(-.6, -.8)); gl_FragColor = vec4(c, 1.); }`,
-  }));
-  shade.renderOrder = 20; lip.renderOrder = 21; scene.add(shade, lip);
-  const front = [mask, shade, lip];
+  scene.add(Object.assign(new THREE.Mesh(new THREE.PlaneGeometry(2, 2), new THREE.ShaderMaterial({ glslVersion: THREE.GLSL3, uniforms: u, vertexShader: VERTEX, fragmentShader: FRAGMENT, depthTest: false, depthWrite: false })), { frustumCulled: false }));
+  const composer = new EffectComposer(renderer, new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, depthBuffer: false }));
+  const bloom = new UnrealBloomPass(new THREE.Vector2(256, 256), .26, .5, 1.3), finish = new ShaderPass(FINISH);
+  composer.addPass(new RenderPass(scene, flat)); composer.addPass(bloom); composer.addPass(finish);
 
-  // --- The rings of rock
-  const ringGeo = new THREE.InstancedBufferGeometry(), SEG = 300, rp = [], ri = [];
-  for (let i = 0; i <= SEG; i++) {
-    const a = i / SEG * Math.PI * 2; rp.push(a, 0, 0, a, 1, 0);
-    if (i < SEG) ri.push(i * 2, i * 2 + 1, i * 2 + 2, i * 2 + 1, i * 2 + 3, i * 2 + 2);
+  // --- Photographs: small ones first, so sweeping across the globe never waits; the full one when you settle on a place
+  const loader = new THREE.TextureLoader(), cache = new Map();
+  const load = (name, tile) => {
+    if (!cache.has(name)) cache.set(name, loader.loadAsync(file(name)).then(t => {
+      t.wrapS = THREE.RepeatWrapping; t.wrapT = tile ? THREE.RepeatWrapping : THREE.ClampToEdgeWrapping; t.minFilter = THREE.LinearMipmapLinearFilter; t.generateMipmaps = true;
+      if (tile) t.anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy()); renderer.initTexture(t); return t;
+    }, error => { cache.delete(name); throw error; }));
+    return cache.get(name);
+  };
+  let shown = { name: '', gain: 1 }, wanted = null, fading = false, big = ''; // big: which photograph is on screen at full size
+  async function show(next, full) {
+    if (fading) { wanted = [next, full]; return; }
+    if (shown.name === next.name && shown.gain === next.gain && shown.water === next.water && (!full || big === next.name)) return;
+    fading = true;
+    try {
+      const keepBig = big === next.name, t = await load(full || keepBig ? next.name : `${next.name}-small`);
+      u.envB.value = t; u.gainB.value = next.gain; u.tintB.value.fromArray(next.tint);
+      const same = shown.name === next.name && shown.water === next.water; if (!shown.name || shown.water !== next.water) u.water.value = next.water ? 1 : 0;
+      const start = performance.now(), time = shown.name ? (same ? 500 : 380) : 1;
+      await new Promise(done => { api.fade = now => { u.envMix.value = smooth(0, 1, (now - start) / time); if (now - start >= time) { api.fade = null; done(); } }; });
+      const old = u.envA.value; u.envA.value = t; u.envMix.value = 0; u.gainA.value = next.gain; u.tintA.value.copy(u.tintB.value);
+      if (full || keepBig) { if (big && big !== next.name && old !== t) { cache.delete(big); old.dispose(); } big = next.name; } else if (big) { cache.delete(big); old.dispose(); big = ''; }
+      shown = next;
+    } catch { /* offline: the last picture stays */ }
+    fading = false; if (wanted) { const w = wanted; wanted = null; show(...w); }
   }
-  ringGeo.setAttribute('position', new THREE.Float32BufferAttribute(rp, 3)); ringGeo.setIndex(ri); ringGeo.instanceCount = RINGS;
-  const own = new Float32Array(RINGS * 4), before = new Float32Array(RINGS * 3), tint = new Float32Array(RINGS * 3);
-  const attr = (name, array, size) => { const b = new THREE.InstancedBufferAttribute(array, size).setUsage(THREE.DynamicDrawUsage); ringGeo.setAttribute(name, b); return b; };
-  const ownA = attr('own', own, 4), beforeA = attr('before', before, 3), tintA = attr('tint', tint, 3); // own: s, seed, cut, glow
-  const rings = new THREE.Mesh(ringGeo, hidden(material({
-    side: THREE.DoubleSide, ...inHole,
-    vertexShader: /* glsl */`${NOISE}${EDGE} uniform float len; attribute vec4 own; attribute vec3 before, tint;
-      varying vec3 vP, vTint; varying vec4 vOwn; varying vec3 vBefore;
-      void main() {
-        float a = position.x, r = position.y < .5 ? edge(a, own.y, own.z) : 14.;
-        vP = vec3(cos(a) * r, own.x * len, sin(a) * r); vTint = tint; vOwn = own; vBefore = before;
-        gl_Position = projectionMatrix * modelViewMatrix * vec4(vP, 1.);
-      }`,
-    fragmentShader: /* glsl */`${NOISE}${EDGE} uniform float len, light; uniform vec3 skyLow;
-      varying vec3 vP, vTint; varying vec4 vOwn; varying vec3 vBefore;
-      void main() {
-        float r = length(vP.xz), a = atan(vP.z, vP.x), inner = r - edge(a, vOwn.y, vOwn.z);
-        // Follow the sight line back to the ring in front: near its edge, this ring lies in its shadow.
-        vec3 c = cameraPosition; float y0 = vBefore.x * len, k = (y0 - c.y) / (vP.y - c.y);
-        float shadow = 0.;
-        if (c.y < y0 && vBefore.x >= 0.) {
-          vec2 q = mix(c.xz, vP.xz, k) + vec2(-.012, -.02);
-          shadow = exp(-max(0., edge(atan(q.y, q.x), vBefore.y, vBefore.z) - length(q)) * 17.);
-        }
-        vec3 col = vTint * (1. + grain(vP.xz * .5 + vOwn.y * 9.) * 2.2);
-        col *= mix(1., .4 + .28 * vOwn.w, shadow);
-        col += (vTint * .3 + .1) * smoothstep(.02, .004, inner);
-        col *= 1. - .5 * smoothstep(.4, 3., inner);
-        col += vTint * vOwn.w * .16;
-        col = mix(col, col * (.5 + skyLow * .75), smoothstep(.72, 1., vOwn.x));
-        gl_FragColor = vec4(col, 1.);
-      }`,
-  })));
-  rings.frustumCulled = false; scene.add(rings);
 
-  // --- The far side: sky, ground and pop-up scenery
-  const sky = new THREE.Mesh(new THREE.SphereGeometry(150, 48, 32), hidden(material({
-    side: THREE.BackSide, depthWrite: false, ...inHole,
-    vertexShader: 'varying vec3 d; void main() { d = position; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.); }',
-    fragmentShader: /* glsl */`uniform vec3 skyTop, skyLow, sunDir; uniform float time, cloud, night, fish, light; varying vec3 d; ${NOISE}
-      void main() {
-        // Down the hole the whole sky is squeezed into the opening, like a fisheye; it relaxes as you arrive.
-        vec3 v = normalize(d); float polar = min(acos(clamp(v.y, -1., 1.)) * fish, 3.1), a = atan(v.z, v.x + 1e-6);
-        v = vec3(cos(a) * sin(polar), cos(polar), sin(a) * sin(polar));
-        float up = clamp(1. - polar / 1.62, 0., 1.), wob = (noise(vec2(a * 0. + v.x * 3., v.z * 3.)) - .5) * .05;
-        float s = (up + wob) * 7., band = floor(s), f = fract(s);
-        vec3 col = mix(skyLow, skyTop, clamp(pow(band / 6., .8), 0., 1.));
-        col *= 1. - .1 * smoothstep(.16, 0., f) ;
-        vec2 plane = v.xz / (.35 + max(v.y, 0.));
-        float fine = 13. / (1. + .13 * (fish - 1.)); vec2 cell = floor(plane * fine), at = fract(plane * fine) - .5 - (vec2(hash2(cell), hash2(cell + 9.)) - .5) * .7;
-        float star = smoothstep(.09, .05, (abs(at.x) + abs(at.y)) * (1. + 2. * hash2(cell + 3.))) * step(.72, hash2(cell + 5.));
-        col += star * night * (.6 + .4 * sin(time * 1.4 + hash2(cell) * 40.)) * vec3(.95, .93, .78) * smoothstep(.02, .2, v.y);
-        float sd = acos(clamp(dot(v, normalize(sunDir)), -1., 1.)), ray = .165 + .022 * cos(atan(dot(v, normalize(cross(sunDir, vec3(.1, 1, .2)))), v.y - sunDir.y) * 16.);
-        float e = fwidth(sd) + .002, sunny = smoothstep(-.1, .02, sunDir.y);
-        col = mix(col, vec3(.98, .75, .36), smoothstep(ray + e, ray, sd) * sunny * (1. - cloud * .5));
-        col = mix(col, vec3(1., .93, .7), smoothstep(.115 + e, .115, sd) * sunny * (1. - cloud * .4));
-        for (int i = 0; i < 3; i++) {
-          float n = fbm(plane * (1.7 + float(i) * .8) + vec2(time * (.012 + float(i) * .006), float(i) * 9.)), cut = mix(.95, .4, pow(cloud, .7)) + float(i) * .035;
-          float w = fwidth(n) + .004, m = smoothstep(cut, cut + w, n), under = smoothstep(cut - .05, cut + .02, n) * (1. - m);
-          vec3 paper = mix(vec3(.97, .99, .97), vec3(.7, .77, .79), cloud * (.35 + .25 * float(i))) * (.14 + .88 * light) * (1. - .09 * float(2 - i) * cloud);
-          col *= 1. - .18 * under; col = mix(col, paper + grain(plane * 2.), m * smoothstep(-.02, .1, v.y));
-        }
-        gl_FragColor = vec4(col + grain(plane * 1.3) * .8, 1.);
-      }`,
-  }, { fish: { value: 8 } })));
-  sky.renderOrder = -5; scene.add(sky);
-
-  const groundMat = hidden(material({
-    side: THREE.DoubleSide, ...inHole,
-    vertexShader: 'varying vec3 p; void main() { p = position; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.); }',
-    fragmentShader: /* glsl */`uniform vec3 ground, skyLow; uniform float light, time, water; varying vec3 p; ${NOISE}
-      void main() {
-        float r = length(p.xz), a = atan(p.z, p.x);
-        float s = r * 1.3 - water * time * .25 + .25 * sin(a * 6.) + .15 * sin(a * 11. + 2.), f = fract(s);
-        vec3 c = ground * (.93 + .1 * hash(floor(s))) * (1. - .16 * smoothstep(.2, 0., f)) + .05 * smoothstep(.93, 1., f);
-        c += grain(p.xz * .4); c = mix(c * light, skyLow, smoothstep(14., 90., r) * .8);
-        c *= mix(.55, 1., smoothstep(1., 1.5, r)); gl_FragColor = vec4(c, 1.);
-      }`,
-  }, { ground: { value: new THREE.Color() }, water: { value: 0 } }));
-  const ground = new THREE.Mesh(new THREE.RingGeometry(1.0, 140, 160, 24).rotateX(-Math.PI / 2), groundMat);
-  scene.add(ground);
-
-  const sceneryGeo = new THREE.InstancedBufferGeometry(), sp = [], si = [];
-  const AROUND = 200, TALL = 8;
-  for (let i = 0; i <= AROUND; i++) for (let j = 0; j <= TALL; j++) {
-    sp.push(i / AROUND, j / TALL, 0);
-    if (i < AROUND && j < TALL) { const a = i * (TALL + 1) + j, b = a + TALL + 1; si.push(a, b, a + 1, b, b + 1, a + 1); }
-  }
-  sceneryGeo.setAttribute('position', new THREE.Float32BufferAttribute(sp, 3)); sceneryGeo.setIndex(si); sceneryGeo.instanceCount = LAYERS;
-  sceneryGeo.setAttribute('which', new THREE.InstancedBufferAttribute(new Float32Array([3, 2, 1, 0]), 1));
-  const paints = { value: Array.from({ length: LAYERS }, () => new THREE.Color()) };
-  const biomeU = { value: 5 }, growU = { value: 1 }, seedU = { value: 0 }, townU = { value: 1 };
-  const scenery = new THREE.Mesh(sceneryGeo, hidden(material({
-    side: THREE.DoubleSide, alphaToCoverage: true, ...inHole,
-    // pop = 0: cut-outs lie flat, leaning in over the hole's rim. pop = 1: they stand up around you.
-    vertexShader: /* glsl */`uniform float pop, grow, len; attribute float which; varying vec2 q; varying float vWhich;
-      void main() {
-        float a = position.x * 6.2831853, near = 1.03 + which * .012, wide = 6. + which * 4.2;
-        float size = mix(.62 - which * .02, 2.6 + which * 1.5, pop) * grow, h = position.y * size, tilt = pop * 1.5707963;
-        float r = mix(near, wide, pop) - h * cos(tilt), y = len + .012 + (LIFT - which) * .02 * (1. - pop) + h * sin(tilt) + pop * .28;
-        q = vec2(position.x, position.y); vWhich = which;
-        gl_Position = projectionMatrix * modelViewMatrix * vec4(cos(a) * r, y, sin(a) * r, 1.);
-      }`.replace('LIFT', `${LAYERS}.`),
-    fragmentShader: /* glsl */`uniform vec3 paints[${LAYERS}]; uniform vec3 skyLow; uniform float time, light, night, biome, seed, town, pop; varying vec2 q; varying float vWhich; ${NOISE}
-      float tri(float x) { return 1. - abs(fract(x) * 2. - 1.); }
-      void main() {
-        float w = floor(vWhich + .5), u = q.x, y = q.y, h = 0., s = seed + w * 17., far = w / 3.; vec3 add = vec3(0.); float shade = 1., lit = 0.;
-        if (biome < .5) {                                     // city
-          float n = 46. + w * 22., x = u * n, id = floor(x), f = fract(x), k = hash(id + s);
-          h = (.16 + .5 * k * k * town + .12 * hash(id * 3. + s)) * (.8 + far * .35);
-          if (k > .8) h += .07 * step(abs(f - .5), .22) + .05 * step(abs(f - .5), .035);
-          else if (k < .22) h += .05 * tri(f);
-          vec2 win = vec2(f * 5., y * 44.); vec2 wf = fract(win), wi = floor(win);
-          float pane = step(.28, wf.x) * step(wf.x, .72) * step(.3, wf.y) * step(wf.y, .72) * step(.1, f) * step(f, .9) * step(y, h - .03);
-          lit = pane * step(.42, hash2(wi + id * 7. + s)); shade = 1. - .13 * pane - .16 * smoothstep(.12, 0., f);
-        } else if (biome < 1.5) {                             // forest
-          float n = 60. + w * 26., x = u * n, id = floor(x), f = fract(x), k = hash(id + s), t = 1. - abs(f - .5) * 2.;
-          float tall = .2 + .26 * k; h = .1 + tall * t; float saw = fract(y * 15. + k); h -= .05 * saw * step(.12, y) * (1. - t);
-          shade = 1. - .15 * step(.5, f) - .1 * smoothstep(.2, 0., saw);
-        } else if (biome < 2.5) {                             // desert
-          h = .13 + .06 * w * .5 + .07 * sin(u * 6.2832 * (4. + w) + s) + .035 * sin(u * 6.2832 * (9. + w * 2.) + s * 2.);
-          shade = 1. - .12 * smoothstep(.0, .1, fract((h - y) * 9.) * .1);
-          if (w < 1.5) { float x = u * 14., id = floor(x), f = (fract(x) - .3 - .4 * hash(id + s)) * 1.3, base = h;
-            float arm = step(abs(abs(f) - .085), .017) * step(base + .07, y) + step(abs(f), .1) * step(abs(y - base - .08), .013);
-            float cactus = step(.45, hash(id * 5. + s)) * max(step(abs(f), .026) * step(y, base + .22), min(arm, 1.) * step(y, base + .15));
-            if (cactus > .5) { h = 1.; add = vec3(-.42, -.12, -.12); } }
-        } else if (biome < 3.5) {                             // grassland
-          h = .12 + .05 * w * .6 + .05 * sin(u * 6.2832 * (3. + w) + s) + .02 * sin(u * 6.2832 * (11. + w) + s);
-          float x = u * (22. + w * 8.), id = floor(x), f = fract(x) - .5, k = hash(id + s);
-          vec2 c = vec2(f * (7. / (1. + w * .3)), (y - h - .13) * 13.); float crown = step(length(c), .9 + .12 * sin(atan(c.y, c.x) * 7.));
-          if (k > .6 && (crown > .5 || (abs(f) < .012 && y < h + .1))) { h = 1.; shade = .78; }
-          shade *= 1. + .04 * sin(u * 900.);
-        } else if (biome < 4.5) {                             // ice
-          float x = u * (16. + w * 7.), id = floor(x), f = fract(x);
-          h = .08 + mix(hash(id + s), hash(id + 1. + s), smoothstep(.35, .5, f)) * .3; shade = 1. - .12 * step(.45, f) - .06 * step(h - .05, y);
-        } else if (biome < 5.5) {                             // sea
-          float dir = mod(w, 2.) < .5 ? 1. : -1., n = 30. + w * 8., x = u * n + dir * time * (.22 + .05 * w);
-          h = .13 + .055 * w + .075 * pow(abs(sin(x * 3.14159)), 1.5) + .012 * sin(time * .8 + w);
-          float crest = smoothstep(.035, .028, h - y); add += .16 * crest;
-          shade = 1. - .09 * step(.5, fract((h - y) * 11.));
-          if (w > .5 && w < 1.5) { float k = floor(u * 3. + time * .004), f = (fract(u * 3. + time * .004) - .5) * 16.; float bob = .225 + .008 * sin(time + k * 2.), v = (y - bob) * 7.;
-            float hull = step(0., v) * step(v, .42) * step(abs(f), .62 + v * .7), mast = step(abs(f), .025) * step(v, 2.1) * step(.4, v);
-            float sail = step(.55, v) * step(v, 2.) * step(.05, f) * step(f, (2. - v) * .62) + step(.55, v) * step(v, 1.75) * step(f, -.05) * step((v - 1.75) * .5, f);
-            if (hull + mast + sail > .5 && y > h) { h = 1.; add = sail > .5 ? vec3(.66, .45, .4) : vec3(.3, -.12, -.2); shade = 1.; } }
-        } else {                                              // mountain
-          float x = u * (9. + w * 4.), id = floor(x), f = fract(x), k = hash(id + s), t = tri(x);
-          float rough = .05 * noise(vec2(u * 260., w)); h = .1 + .06 * w + t * (.16 + .34 * k) + rough;
-          shade = 1. - .17 * step(.5, f); add += .42 * step(.36 + .05 * sin(u * 700.) , y) * step(.5, w);
-        }
-        float a = smoothstep(0., 1., (h - y) / max(fwidth(h - y), .0001) + .5);
-        if (y > .995 || a < .04) discard;
-        float lift = smoothstep(.05, 0., h - y);
-        vec3 c = paints[int(w)] * shade + add; c += .07 * lift + grain(vec2(u * 60., y * 3.)); c *= .82 + .18 * smoothstep(0., .4, y);
-        c = mix(c * light, skyLow, far * mix(.1, .34, pop));
-        c = mix(c, vec3(1., .8, .42), lit * night);
-        gl_FragColor = vec4(c, a);
-      }`,
-  }, { paints, biome: biomeU, grow: growU, seed: seedU, town: townU })));
-  scenery.frustumCulled = false; scenery.renderOrder = 2; scene.add(scenery);
-
-  // --- Rain and snow: strips and flakes of paper
-  const DROPS = 420, dropGeo = new THREE.InstancedBufferGeometry();
-  dropGeo.setAttribute('position', new THREE.Float32BufferAttribute([-.5, 0, 0, .5, 0, 0, .5, 1, 0, -.5, 1, 0], 3)); dropGeo.setIndex([0, 1, 2, 0, 2, 3]);
-  dropGeo.setAttribute('at', new THREE.InstancedBufferAttribute(Float32Array.from({ length: DROPS * 3 }, Math.random), 3)); dropGeo.instanceCount = DROPS;
-  const wet = { value: 0 }, snow = { value: 0 }, wind = { value: 0 };
-  const drops = new THREE.Mesh(dropGeo, hidden(material({
-    side: THREE.DoubleSide, transparent: true, depthWrite: false, ...inHole,
-    vertexShader: /* glsl */`uniform float time, len, pop, wet, snow, wind; attribute vec3 at; varying float fade;
-      void main() {
-        float tall = 9., speed = mix(9., 1.1, snow), y = mod(at.y * tall - time * speed * (.8 + at.x * .4), tall), wide = mix(1.5, 9., pop);
-        vec2 p = (at.xz * 2. - 1.) * wide; p += vec2(wind * .06 * (tall - y), 0.) + snow * .25 * vec2(sin(time + at.x * 50.), cos(time * .8 + at.z * 50.));
-        vec3 base = vec3(p.x, len + y, p.y); vec4 v = modelViewMatrix * vec4(base, 1.), v2 = modelViewMatrix * vec4(base + vec3(-wind * .01, mix(.34, .05, snow), 0.), 1.);
-        vec2 along = v2.xy - v.xy; vec2 side = normalize(vec2(-along.y, along.x) + 1e-5) * mix(.014, .05, snow);
-        v.xyz = mix(v.xyz, v2.xyz, position.y); v.xy += side * position.x; fade = step(at.x * .98 + .01, wet);
-        gl_Position = fade < .5 ? vec4(2., 2., 2., 1.) : projectionMatrix * v;
-      }`,
-    fragmentShader: 'uniform float light, snow; varying float fade; void main() { gl_FragColor = vec4(mix(vec3(.62, .8, .87), vec3(.97), snow) * (.4 + .6 * light), .8); }',
-  }, { wet, snow, wind })));
-  drops.frustumCulled = false; drops.renderOrder = 5; scene.add(drops);
-
-  // --- State
-  const color = new THREE.Color(), current = Array.from({ length: RINGS }, () => new THREE.Color(COLORS['lower-mantle']));
-  const cuts = new Float32Array(RINGS).fill(2);
-  let shownBiome = '', nextBiome = 'sea', grow = 0, growSpeed = 0, skyNow = skyColors(20, .2), nextSky = skyNow, zoom = 1, view = { w: 1, h: 1 };
-  let wetGoal = 0, cloudGoal = .2;
-  const sunGoal = new THREE.Vector3(0, 1, 0);
-  const DOWN = new THREE.Vector3(0, -1, 0), FLIP = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), Math.PI);
+  let biome = 'sea', altitude = 40, zoom = 1, view = { w: 1, h: 1 }, wetGoal = 0, cloudGoal = .2, rainKind = 'rain', plug = 0, plugSpeed = 0, seen = null, feedAt = 0, feedTexture = null, lastTravel = 0;
+  const goal = new Float32Array(STRATA * 4), skyGoal = new THREE.Vector3(1, 1, 1), roomGoal = new THREE.Vector3(.9, .87, .84);
+  const tiny = Object.assign(document.createElement('canvas'), { width: 4, height: 4 }).getContext('2d', { willReadFrequently: true });
+  const DOWN = new THREE.Vector3(0, -1, 0), UP = new THREE.Vector3(0, 1, 0), FLIP = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), Math.PI);
   const q = new THREE.Quaternion(), inv = new THREE.Quaternion(), m4 = new THREE.Matrix4(), fwd = new THREE.Vector3();
 
+  function currentScene() {
+    const when = altitude > 9 ? 0 : altitude > -6 ? 1 : 2, [name, gain] = SCENES[biome][when], low = when === 1 && !/sunrise|sunset/.test(name);
+    const dusk = low ? clamp((altitude + 6) / 15) : 1, iceNight = biome === 'ice' && when === 2;
+    return { name, gain: gain * (low ? .55 + .6 * dusk : 1), water: biome === 'sea', when, tint: low ? [1.12, .9, .82] : iceNight ? [.7, .85, 1.25] : when === 2 && name !== 'shanghai_bund' ? [.8, .92, 1.2] : [1, 1, 1] };
+  }
+  function changeSky(full = false) {
+    const s = currentScene(), p = photos[s.name], c = s.water && s.when === 2 ? [.6, .7, .9] : p.sky.map(v => Math.min(v, 1.6));
+    skyGoal.set(c[0] * s.gain, c[1] * s.gain, c[2] * s.gain).multiplyScalar(1 - cloudGoal * .3); show(s, full);
+  }
+
   const api = {
-    renderer, camera, scene,
-    /** Which rock each ring is made of. The top three rings at both ends are turf, soil and crust, drawn thicker than life. */
+    renderer, camera, fade: null,
+    async load(onProgress) {
+      const jobs = [['room', 'brown_photostudio_01'], ['wood', 'wood_floor', 1], ['woodRelief', 'wood_floor-relief', 1], ['soil', 'brown_mud_dry', 1], ['soilRelief', 'brown_mud_dry-relief', 1], ['rock', 'rock_face_03', 1], ['rockRelief', 'rock_face_03-relief', 1], ['crackRelief', 'mud_cracked_dry_03-relief', 1]];
+      const small = [...new Set(Object.values(SCENES).flat().map(s => s[0]))]; let done = 0; const step = () => onProgress?.(++done / (jobs.length + small.length));
+      await Promise.all([...jobs.map(([slot, name, tile]) => load(name, tile).then(t => { u[slot].value = t; step(); })), ...small.map(n => load(`${n}-small`).then(step))]);
+    },
+    /** Heat and matter along the line. Soil and crust are drawn thicker than life at both ends, or they could not be seen. */
     setLayers(layers) {
       const total = layers.length ? layers.at(-1).endKm : 1;
-      for (let i = 0; i < RINGS; i++) {
-        const k = Math.min(i, RINGS - 1 - i), km = i / (RINGS - 1) * total;
-        const id = k === 0 ? 'turf' : k === 1 ? 'soil' : k === 2 ? 'crust' : layers.find(l => km <= l.endKm)?.id ?? 'crust';
-        api.goal[i] = id;
+      for (let i = 0; i < STRATA; i++) {
+        const s = i / (STRATA - 1), end = Math.min(s, 1 - s), id = layers.find(l => s * total <= l.endKm + 1e-6)?.id ?? 'crust';
+        const cool = smooth(.05, .22, end), h = id === 'crust' ? .02 : HEAT[id] * cool + .02;
+        goal.set([h, 0, id === 'outer-core' || id === 'inner-core' ? 1 : 0, 1], i * 4);
       }
     },
-    goal: Array(RINGS).fill('crust'),
-    setPlace(biome, seed, pop = 0) {
-      nextBiome = biome; seedU.value = seed % 97; api.town = clamp(Math.log10(Math.max(pop, 1e3) / 1e4) / 3, .12, 1);
-    },
-    town: .5,
+    setPlace(kind) { biome = SCENES[kind] ? kind : 'grass'; changeSky(); },
     setSky(sun, weather) {
-      const cloud = weather?.cloud ?? .2; nextSky = skyColors(sun.altitude, cloud); cloudGoal = cloud;
-      const alt = sun.altitude * Math.PI / 180, az = sun.azimuth * Math.PI / 180;
-      sunGoal.set(Math.sin(az) * Math.cos(alt), Math.sin(alt), -Math.cos(az) * Math.cos(alt));
-      api.night = smooth(-3, -10, sun.altitude) || (sun.altitude < -10 ? 1 : 0);
-      wetGoal = Math.max(weather?.rain ?? 0, weather?.snow ?? 0); snow.value = (weather?.snow ?? 0) > (weather?.rain ?? 0) ? 1 : 0; wind.value = clamp((weather?.wind ?? 0) / 40);
+      altitude = sun.altitude; cloudGoal = weather ? clamp((weather.cloud - .45) / .55) : 0;
+      wetGoal = Math.max(weather?.rain ?? 0, weather?.snow ?? 0); rainKind = (weather?.snow ?? 0) > (weather?.rain ?? 0) ? 'snow' : 'rain'; changeSky();
     },
-    night: 0,
+    /** Turn the far side so that its best view lies ahead of someone landing with this yaw. Call it when the exit is only a speck. */
+    face(yaw) { const r = yaw * Math.PI / 180, here = Math.atan2(-Math.cos(r), -Math.sin(r)), want = ((BEST[currentScene().name] ?? .5) - .5) * 2 * Math.PI, t = want - here; u.facing.value.set(Math.cos(t), Math.sin(t)); },
+    /** Fetch the full-size photograph of where the line comes out. */
+    settle() { changeSky(true); },
+    /** What the picture of the far side really shows. */
+    get photo() { return { ...photos[currentScene().name], sea: biome === 'sea' }; },
     setZoom(z) { zoom = clamp(z, .7, 1.8); return zoom; },
-    resize(w, h, ratio) { view = { w, h }; renderer.setPixelRatio(ratio); renderer.setSize(w, h, false); },
-    showFloor(on) { floor.userData.on = on; },
+    resize(w, h, ratio) {
+      view = { w, h }; renderer.setPixelRatio(1); const W = Math.round(w * ratio), H = Math.round(h * ratio);
+      renderer.setSize(W, H, false); composer.setPixelRatio(1); composer.setSize(W, H); bloom.setSize(W / 2, H / 2);
+    },
+    /** A playing video element to use as the floor, or null for the photographed room. */
+    setFloor(video) {
+      feedTexture?.dispose(); feedTexture = video ? new THREE.VideoTexture(video) : null; if (feedTexture) feedTexture.generateMipmaps = false;
+      seen = video; u.video.value = feedTexture ?? blank; u.isVideo.value = video ? 1 : 0; if (!video) roomGoal.set(.9, .87, .84);
+    },
 
     /**
-     * world: the phone's or mouse's camera pose, y up, -z north. axis: unit vector the tunnel follows.
-     * fall: 0 at home, 1 standing on the other side. there: pose over there (y is their up).
+     * world: the phone's or mouse's camera pose, y up, -z north. axis: unit vector the bore follows.
+     * open: 0 floor untouched, 1 drilled. fall: 0 at home, 1 standing on the other side. there: pose over there (y is their up).
      */
     draw(dt, { world, axis, open, fall, there }) {
-      const ease = 1 - Math.exp(-dt * 5), slow = 1 - Math.exp(-dt * 2.4);
-      shared.time.value = (shared.time.value + dt) % 3600;
-      shared.open.value = open;
+      const now = performance.now(), slow = 1 - Math.exp(-dt * 2.4), ease = 1 - Math.exp(-dt * 6);
+      api.fade?.(now); u.time.value = (u.time.value + dt) % 3600;
       const travel = smooth(.08, .92, fall), up = smooth(.83, 1, fall), len = lerp(SHORT, LONG, smooth(0, .16, fall));
-      shared.len.value = len; shared.pop.value = up;
-      sky.position.y = len; ground.position.y = len + .02 + up * .3; // clear of the last ring, which reaches just as far out
-      sky.material.uniforms.fish.value = lerp(8.4, 1, smooth(.5, .9, fall));
+      u.len.value = len; u.fish.value = smooth(.55, .9, fall); u.hSoil.value = lerp(.42, 1.6, smooth(0, .16, fall));
 
-      // Rings: closer together near both ends of the short book, even during the fall
-      for (let i = 0; i < RINGS; i++) {
-        const id = api.goal[i], exitRim = i === RINGS - 1, c = current[i].lerp(exitRim ? groundMat.uniforms.ground.value : color.set(COLORS[id]), ease), s = i / (RINGS - 1);
-        cuts[i] = exitRim && !['grass', 'forest', 'city'].includes(shownBiome) ? 1 : CUTS[id];
-        const v = 1 + (mod(i * .618, 1) - .5) * .14, hot = id === 'inner-core' ? 1 : id === 'outer-core' ? .8 : id === 'lower-mantle' ? .35 : .08;
-        tint[i * 3] = c.r * v; tint[i * 3 + 1] = c.g * v; tint[i * 3 + 2] = c.b * v;
-        own.set([s, mod(i * .618, 1), cuts[i], lerp(own[i * 4 + 3], hot, ease)], i * 4);
-        if (i) before.set([own[i * 4 - 4], own[i * 4 - 3], own[i * 4 - 2]], i * 3); else before.set([-1, 0, 0], 0);
-      }
-      ownA.needsUpdate = beforeA.needsUpdate = tintA.needsUpdate = true;
+      let hottest = 0;
+      for (let i = 0; i < strataNow.length; i++) { strataNow[i] += (goal[i] - strataNow[i]) * ease; strataData[i] = clamp(strataNow[i]) * 255; }
+      for (let i = 0; i < STRATA; i++) hottest = Math.max(hottest, strataNow[i * 4]);
+      strata.needsUpdate = true;
+      const h = smooth(.3, 1, hottest); u.glow.value = h; u.hot.value.set(1, .2 + .5 * h * h, .03 + .3 * h * h * h).multiplyScalar(.35 + h * 1.1);
 
-      // Scenery folds away, changes, and springs up again
-      const want = shownBiome === nextBiome ? 1 : 0;
-      growSpeed += ((want - grow) * 130 - growSpeed * 13) * Math.min(dt, .03); grow = clamp(grow + growSpeed * Math.min(dt, .03), 0, 1.25);
-      if (!want && grow < .06) {
-        shownBiome = nextBiome; growSpeed = 0; biomeU.value = BIOMES.indexOf(shownBiome); groundMat.uniforms.water.value = shownBiome === 'sea' ? 1 : 0;
-        SCENERY[shownBiome].forEach((hex, i) => (i < LAYERS ? paints.value[i] : groundMat.uniforms.ground.value).set(hex));
+      // The cut disc of floor drops away, or comes back up and seats itself.
+      const want = open > .5; u.open.value = open > .02 || plug > .002 ? 1 : 0;
+      if (want) { plugSpeed += dt * 7; plug = Math.min(plug + plugSpeed * dt, LONG + 1); } else { plugSpeed = 0; plug = Math.min(plug, SHORT); plug = plug < .002 ? 0 : plug * Math.exp(-dt * 7); }
+      u.plug.value = fall > .02 ? LONG + 1 : plug;
+
+      if (seen && now - feedAt > 400 && seen.videoWidth) { // the shaft is lit by whatever light the camera sees
+        feedAt = now; tiny.drawImage(seen, 0, 0, 4, 4); const px = tiny.getImageData(0, 0, 4, 4).data, s = [0, 0, 0];
+        for (let i = 0; i < 64; i += 4) for (let c = 0; c < 3; c++) s[c] += (px[i + c] / 255) ** 2.2 / 16; roomGoal.fromArray(s).multiplyScalar(2.2).addScalar(.06);
+        const va = seen.videoWidth / seen.videoHeight, sa = view.w / view.h; u.videoFit.value.set(va > sa ? sa / va : 1, va > sa ? 1 : va / sa);
       }
-      growU.value = Math.max(grow, .001); townU.value += (api.town - townU.value) * ease;
-      skyNow.top.lerp(nextSky.top, slow); skyNow.low.lerp(nextSky.low, slow); skyNow.light = lerp(skyNow.light, nextSky.light, slow);
-      shared.skyTop.value.copy(skyNow.top); shared.skyLow.value.copy(skyNow.low); shared.light.value = skyNow.light;
-      shared.cloud.value = lerp(shared.cloud.value, cloudGoal, slow); shared.night.value = lerp(shared.night.value, api.night, slow);
-      shared.sunDir.value.lerp(sunGoal, slow).normalize(); wet.value = lerp(wet.value, wetGoal, slow);
+      u.roomLight.value.lerp(roomGoal, slow); u.skyLight.value.lerp(skyGoal, slow); u.cloud.value = lerp(u.cloud.value, cloudGoal, slow);
 
       // Camera
-      q.setFromUnitVectors(DOWN, axis).multiply(FLIP); inv.copy(q).invert();
-      camera.quaternion.copy(inv).multiply(world);
+      q.setFromUnitVectors(DOWN, axis).multiply(FLIP); inv.copy(q).invert(); camera.quaternion.copy(inv).multiply(world);
       fwd.set(0, 0, -1).applyQuaternion(camera.quaternion);
-      const back = EYE * (1 - smooth(0, .12, fall));
-      camera.position.copy(fwd).multiplyScalar(-back); // pivots around the hole, so the rings slide past each other
-      camera.position.y += travel * (len + .1) + up * 1.5;
+      camera.position.copy(fwd).multiplyScalar(-EYE * (1 - smooth(0, .12, fall))); // pivots around the hole, so its walls slide past each other
+      camera.position.y += travel * (len + .1) + up * 1.6;
       if (up > 0) camera.quaternion.slerp(there, up);
-      const min = 54 * Math.PI / 360 / zoom, tan = Math.tan(min), aspect = view.w / view.h;
-      const rest = 2 * Math.atan(aspect < 1 ? tan / aspect : tan) * 180 / Math.PI;
-      camera.fov = lerp(Math.min(rest, 100), clamp(62 / zoom, 35, 85), smooth(.08, .3, fall)); camera.aspect = aspect; camera.updateProjectionMatrix();
+      const half = 27 * Math.PI / 180 / zoom, tan = Math.tan(half), aspect = view.w / view.h, rest = 2 * Math.atan(aspect < 1 ? tan / aspect : tan) * 180 / Math.PI;
+      camera.fov = lerp(Math.min(rest, 104), clamp(66 / zoom, 35, 90), smooth(.08, .3, fall)); camera.aspect = aspect;
+      const ty = Math.tan(camera.fov * Math.PI / 360); u.tanFov.value.set(ty * aspect, ty); u.pixel.value = 2 * ty / view.h;
+      u.eye.value.copy(camera.position); u.look.value.setFromMatrix4(m4.makeRotationFromQuaternion(camera.quaternion)); u.toWorld.value.setFromMatrix4(m4.makeRotationFromQuaternion(q));
+      // Your floor's own "up" seen from the bore; near the horizon it leans back so the hole keeps its shape.
+      const n = u.floorUp.value.copy(UP).applyQuaternion(inv); if (n.y > -.55) { const s = Math.sqrt(1 - .55 * .55) / Math.max(Math.hypot(n.x, n.z), 1e-6); n.set(n.x * s, -.55, n.z * s); }
+      u.through.value = fall > 0 && camera.position.dot(n) < .45 ? 1 : 0;
 
-      const through = camera.position.y > -.4 || fall > .5;
-      for (const f of front) f.visible = !through && open > .002;
-      floor.visible = !through && floor.userData.on !== false;
-      for (const m of masked) m.stencilFunc = through ? THREE.AlwaysStencilFunc : THREE.EqualStencilFunc;
-      floorMat.uniforms.toWorld.value.setFromMatrix4(m4.makeRotationFromQuaternion(q));
-      renderer.render(scene, camera);
+      const speed = Math.abs(travel - lastTravel) / Math.max(dt, .001); lastTravel = travel;
+      const F = finish.uniforms; F.time.value = u.time.value; F.speed.value = lerp(F.speed.value, clamp(speed * 1.6), .3); F.aspect.value = aspect; F.dark.value = altitude < -6 ? 1 : 0;
+      F.rain.value = lerp(F.rain.value, rainKind === 'rain' ? wetGoal * up : 0, slow); F.snow.value = lerp(F.snow.value, rainKind === 'snow' ? wetGoal * up : 0, slow);
+      composer.render(dt);
     },
   };
   return api;

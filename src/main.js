@@ -43,7 +43,7 @@ pointCamera(); axis.copy(ahead);
 // --- Falling through and coming back
 function startFall() {
   if (mode !== 'looking' || !exit || open < .5) return;
-  glide = goal = null; spin = { x: 0, y: 0 }; ui.setGuide(null); setMode('falling'); sound.fall(duration());
+  glide = goal = null; spin = { x: 0, y: 0 }; ui.setGuide(null); setMode('falling'); sound.fall(duration()); tunnel.settle();
   // Tip the view down from straight up without turning it, so you land facing the way the screen's top pointed.
   const top = new THREE.Vector3(0, 1, 0).applyQuaternion(tunnel.camera.quaternion);
   look = { yaw: Math.atan2(top.x, top.z) / rad, pitch: 8 }; landed = sensorAim && { facing: facing(sensorAim), dip: Math.max(sensorAim.dip, 20) };
@@ -55,7 +55,8 @@ function setMode(m) { mode = m; read(true); }
 
 function moveFall(dt) {
   if (mode !== 'falling' && mode !== 'returning') return;
-  const way = mode === 'falling' ? 1 : -1; fall = clamp(fall + way * dt / duration(), 0, 1);
+  const way = mode === 'falling' ? 1 : -1, before = fall; fall = clamp(fall + way * dt / duration(), 0, 1);
+  if (before < .4 && fall >= .4) tunnel.face(look.yaw);
   if (gentle()) canvas.style.opacity = smooth(0, .45, Math.abs(fall - .5));
   if (fall === 1) { setMode('there'); sound.land(place.biome); if (sensing) ui.toast('You are standing there. Turn around, or raise your phone to look up.'); }
   if (fall === 0) setMode('looking');
@@ -70,7 +71,7 @@ function read(force) {
       if (exit) {
         const found = whatIsAt(exit.lat, exit.lon), changed = found.title !== place?.title;
         place = found;
-        if (changed) { sound.tick(); let seed = 7; for (const c of place.title) seed = (seed * 31 + c.charCodeAt(0)) % 9973; tunnel.setPlace(place.biome, seed, place.kind === 'city' ? place.nearest.pop : 0); }
+        if (changed) { sound.tick(); tunnel.setPlace(place.biome); }
         askWeather();
       }
       tunnel.setLayers(layersAlong(Math.max(aim.dip, OPENS_AT)));
@@ -79,12 +80,24 @@ function read(force) {
   if (!exit) { ui.setReading({ place: null, time: null, weather: null, aim, exit: null, layers: [], from: home, mode: 'closed' }); setAir(null); return; }
   const now = new Date(), light = sun(exit.lat, exit.lon, now), layers = layersAlong(aim.dip);
   tunnel.setSky(light, weather); setAir(light, layers);
-  ui.setReading({ place: { ...place, subtitle: subtitle(place, ui.settings.units) }, time: { ...localTime(place.tz, exit.lon, now), sun: light }, weather, aim, exit, layers, from: home, mode });
+  ui.setReading({ place: { ...place, subtitle: subtitle(place, ui.settings.units) }, time: { ...localTime(place.tz, exit.lon, now), sun: light }, weather, aim, exit, layers, from: home, mode, depth: depthNow(layers), scene: mode === 'there' ? { label: photoLabel(), credit: 'Poly Haven' } : null });
   if (goal && sensing) {
     const want = aimAt(home, goal), t = turn(want.heading - aim.heading), d = want.dip - aim.dip, away = aimAt(exit, goal).dip * 2 * 111.2;
     ui.setGuide({ turn: t, tilt: d, done: away < 200, name: goal.name });
     if (away < 200) { const g = goal; setTimeout(() => { if (goal === g) { goal = null; ui.setGuide(null); } }, 2500); }
   }
+}
+// How far along the real line the fall has come. The picture is densest with rock halfway, and so is this.
+function depthNow(layers) {
+  if (mode !== 'falling' && mode !== 'returning') return null;
+  const progress = smooth(.08, .92, fall), along = progress * exit.chordKm, half = exit.chordKm / 2, center = 6371 - exit.deepestKm;
+  const layer = layers.find(l => along <= l.endKm) ?? layers.at(-1);
+  return { km: Math.max(0, 6371 - Math.hypot(along - half, center)), tempC: layer.tempC, layer: layer.id, progress };
+}
+function photoLabel() {
+  const { at, sea } = tunnel.photo; if (sea) return 'A simulated sea under a photographed sky';
+  if (!at) return 'A similar landscape, photographed elsewhere';
+  const near = whatIsAt(at[0], at[1]).nearest; return `A similar landscape, photographed near ${near.name}, ${near.country}`;
 }
 function setAir(light, layers) {
   sound.setView({ dip: aim.dip, layer: layers ? DEPTHS[Math.max(...layers.map(l => DEPTHS.indexOf(l.id)))] : 'crust', biome: place?.biome ?? 'grass',
@@ -97,6 +110,7 @@ function askWeather() {
   weatherAtPoint = key; weather = null; weatherJob?.abort(); clearTimeout(weatherTimer);
   const { lat, lon } = exit;
   weatherTimer = setTimeout(async () => {
+    tunnel.settle();
     const job = weatherJob = new AbortController(), w = await weatherAt(lat, lon, job.signal);
     if (!job.signal.aborted) { weather = w; if (mode !== 'looking') read(true); }
   }, 600);
@@ -142,13 +156,13 @@ addEventListener('keyup', e => keys.delete(e.key)); addEventListener('blur', () 
 const video = Object.assign(document.createElement('video'), { muted: true, playsInline: true, id: 'floor' });
 canvas.before(video);
 async function setFloor(kind) {
-  video.srcObject?.getTracks().forEach(t => t.stop()); video.srcObject = null; video.hidden = true; tunnel.showFloor(true);
+  video.srcObject?.getTracks().forEach(t => t.stop()); video.srcObject = null; tunnel.setFloor(null);
   if (kind !== 'camera') return;
   try {
     const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' }, audio: false });
     if (ui.settings.floor !== 'camera') { stream.getTracks().forEach(t => t.stop()); return; }
-    video.srcObject = stream; await video.play(); video.hidden = false; tunnel.showFloor(false);
-  } catch { ui.setSetting('floor', 'paper'); ui.toast('No camera here, so the floor stays paper.'); }
+    video.srcObject = stream; await video.play(); tunnel.setFloor(video);
+  } catch { ui.setSetting('floor', 'photo'); ui.toast('No camera, so here is a photographed floor instead.'); }
 }
 
 // --- What the interface asks for
@@ -177,10 +191,11 @@ function followPhone(a) {
 }
 async function useSensors() {
   compassOffset = 0;
-  const ok = await startSensors(a => { sensorAim = a; sensing = true; if (landed && (mode === 'there' || mode === 'falling')) followPhone(a); }, status => {
+  const motion = startSensors(a => { sensorAim = a; sensing = true; if (landed && (mode === 'there' || mode === 'falling')) followPhone(a); }, status => {
     if (status === 'no-compass') ui.toast('This phone has no compass, so north is a guess. Drag sideways to correct it.');
   });
-  return ok;
+  if (ui.settings.floor === 'camera') motion.then(() => setFloor('camera')); // iOS shows one permission question at a time
+  return motion;
 }
 function dragMode() { stopSensors(); sensing = false; sensorAim = null; aim = { ...aim, dip: clamp(aim.dip, -30, 90), roll: 0 }; }
 let undo = null;
@@ -198,6 +213,7 @@ ui = createUI(document.getElementById('ui'), {
     if (!sensing) { glide = p; goal = null; }
   },
   onReset() {
+    if (mode === 'falling' || mode === 'returning') return;
     undo = { home, aim: { ...aim }, zoom, compassOffset }; if (mode === 'there') startReturn();
     home = SEATTLE; try { localStorage.removeItem('home'); } catch { /* nothing stored */ }
     setLocation(home); compassOffset = 0; zoom = tunnel.setZoom(1); goal = glide = null; ui.setGuide(null); if (!sensing) aim = firstAim(); read(true);
@@ -234,11 +250,12 @@ function frame(now) {
 const resize = () => tunnel.resize(innerWidth, innerHeight, ratio);
 addEventListener('resize', resize);
 
-const fonts = Promise.all([document.fonts.load('40px Chonburi'), document.fonts.load('400 16px Gupter'), document.fonts.load('700 16px Gupter')]);
-Promise.all([loadPlaces(p => ui.setProgress(p * .85)), fonts]).then(() => {
+const fonts = document.fonts.load('600 32px "Archivo Variable"');
+const progress = [0, 0], step = i => p => { progress[i] = p; ui.setProgress(progress[0] * .3 + progress[1] * .62); };
+Promise.all([loadPlaces(step(0)), tunnel.load(step(1)), fonts]).then(() => {
   search('a'); // the first search builds the index
-  ui.setProgress(.92); setLocation(home); resize();
-  for (const key of ['volume', 'muted', 'floor']) applySetting(key, ui.settings[key]);
+  ui.setProgress(.95); setLocation(home); resize();
+  for (const key of ['volume', 'muted']) applySetting(key, ui.settings[key]);
   read(true); tunnel.draw(.016, { world, axis, open: 0, fall: 0, there }); // compiles every shader before the curtain lifts
   requestAnimationFrame(frame); ui.setProgress(1); ui.ready();
 }).catch(error => { console.error(error); ui.toast('The map of the world did not load. Check your connection and reload.'); ui.ready(); });
