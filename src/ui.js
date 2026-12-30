@@ -77,7 +77,7 @@ const TEMPLATE = `
 <dialog class="help" aria-labelledby="h-title"><div class="scroll">
   <h2 id="h-title" tabindex="-1" autofocus>How it works</h2>
   <p class="wide">A straight line leaves your floor in the direction you point and comes out somewhere else on Earth. You are looking along that line. Steeper goes deeper; straight down passes through the center.</p>
-  <section><h3>What the rings mean</h3><p>The wall of the shaft shows each layer your line crosses, in its real order and proportion.</p>
+  <section><h3>What the rings mean</h3><p>The wall of the shaft shows the layers your line crosses, in their real order. Soil and crust are drawn thicker than they are, or you could not see them.</p>
     <table><thead><tr><th scope="col">Layer</th><th scope="col">Begins at</th><th scope="col">About</th></tr></thead><tbody class="layers"></tbody></table></section>
   <section><h3>On a phone or tablet</h3><p>Hold it like a camera and point it at the floor. Turn around or tilt to move the exit. To drag with a finger instead, change “Aim by” in Settings.</p>
     <h3>On a computer</h3><p>Drag, or use the arrow keys. Scroll to zoom.</p>
@@ -257,7 +257,8 @@ export function createUI(root, handlers) {
     const pick = (i) => { const p = found[i]; if (!p) return; input.value = ''; fill([]); onPick(p); };
     input.addEventListener('input', async () => {
       const q = input.value.trim(), mine = ++asked;
-      const places = q ? (await call('onSearch', q)) || [] : [];
+      const wait = setTimeout(() => { if (mine === asked) fill([], 'Still loading the list of towns.'); }, 300);
+      const places = q ? (await call('onSearch', q)) || [] : []; clearTimeout(wait);
       if (mine === asked) fill(places, q && !places.length ? 'No city by that name. Check the spelling, or try a larger city nearby.' : '');
     });
     input.addEventListener('keydown', (e) => {
@@ -407,7 +408,8 @@ export function createUI(root, handlers) {
       if (Math.abs(tilt) >= 1) parts.push(`tilt ${tilt > 0 ? 'down' : 'up'} ${round(Math.abs(tilt))}°`);
       line = done ? `You are looking at ${name}.` : `To ${name}: ${parts.join(', ') || 'almost there'}`;
       put('pointer', round(Math.atan2(tilt, turn) * 180 / Math.PI), (a) => $('.pointer').style.setProperty('--a', `${a}deg`));
-    } else if (closed) line = aimBy === 'phone' ? 'You are pointing at the sky. Tip the phone down toward the floor.' : 'You are looking at the sky. Look down toward the floor.';
+    } else if (closed && reading?.aim.dip > 0) line = 'Almost. A little steeper and the window opens.';
+    else if (closed) line = aimBy === 'phone' ? 'You are pointing at the sky. Tip the phone down toward the floor.' : 'You are looking at the sky. Look down toward the floor.';
     show('.note', !!line); show('.note-stop', !!guide); show('.pointer', !!guide && !guide.done);
     put('found', !!guide?.done, (v) => $('.note').classList.toggle('found', v));
     text('.note-text', line);
@@ -474,9 +476,9 @@ export function createUI(root, handlers) {
     const closed = mode === 'closed' || !place || !exit;
     show('.here', true); show('.depth', true);
 
-    put('name', closed ? 'Open sky' : place.title, (v) => { nameText.textContent = v; fitName(); });
+    put('name', closed ? (aim.dip > 0 ? 'Too shallow' : 'Open sky') : place.title, (v) => { nameText.textContent = v; fitName(); });
     text('.pin-there', dialogs.big.open && place ? place.title : 'Exit');
-    text('.where', closed ? 'Your line misses the Earth.' : place.subtitle || '');
+    text('.where', closed ? (aim.dip > 0 ? 'Look down a little more.' : 'Your line misses the Earth.') : place.subtitle || '');
     put('sky', closed, (v) => $('.here').classList.toggle('sky', v)); // keeps its height, so the plate does not jump
     text('.aim', aim.dip > 0 ? `Aimed ${round(aim.dip)}° down, ${COMPASS[round(aim.heading / 45) % 8]}` : `Aimed ${round(-aim.dip)}° up`);
     if (!closed) {

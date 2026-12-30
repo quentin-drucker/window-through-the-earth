@@ -33,7 +33,7 @@ const FRAGMENT = /* glsl */`
 precision highp float; precision highp sampler2D;
 in vec2 at01; out vec4 result;
 uniform vec3 eye; uniform mat3 look, toWorld; uniform vec2 tanFov, videoFit, facing, shift; uniform float pixel;
-uniform float time, len, open, plug, fish, daylight, wet, cloud, water, isVideo, envMix, through, arrive, glow, gainA, gainB;
+uniform float time, len, open, plug, fish, daylight, wet, cloud, water, night, lowSun, murk, isVideo, envMix, through, arrive, glow, gainA, gainB;
 uniform vec3 floorUp, roomLight, skyLight, hot, tintA, tintB; uniform float hSoil;
 uniform sampler2D strata, room, envA, envB, video, wood, woodRelief, soil, soilRelief, rock, rockRelief, crackRelief;
 const float PI = 3.14159265, HOLE = 1.;
@@ -64,7 +64,13 @@ vec3 grade(vec3 c) {
 vec3 air(vec3 d, float spread) {
   d.xz = mat2(facing.x, facing.y, -facing.y, facing.x) * d.xz;
   vec3 a = pano(envA, d, spread) * gainA * tintA, b = pano(envB, d, spread) * gainB * tintB;
-  vec3 c = mix(a, b, envMix); return grade(c / (1. + max(dot(c, vec3(.21, .72, .07)) - .6, 0.) * .5)); // the sky keeps its detail, as in a well exposed photo
+  vec3 c = mix(a, b, envMix); float l = dot(c, vec3(.21, .72, .07)), base = dot(skyLight, vec3(.21, .72, .07));
+  // Which pixels are sky: all of them at sea or over ice, else the blue ones by day and those brighter than the land by night.
+  float sky = (water > .5 ? 1. : max(smoothstep(.06, .48, (c.b - c.r) / max(l, .001)) * (1. - night), night * smoothstep(.3, .7, l / max(base, .001)) * smoothstep(.12, .28, d.y))) * smoothstep(-.02, .03, d.y);
+  c = mix(c, vec3(1.25, .62, .3) * base * 1.3, lowSun * sky * .7 * exp(-max(d.y, 0.) * 4.5)); // a low sun warms the horizon
+  float cover = cloud * sky * murk; if (cover > .01) { vec2 q = d.xz / (max(d.y, 0.) + .22); float deck = fbm(q * 1.3 + time * .01) * .7 + fbm(q * 3.7 - time * .013) * .3;
+    c = mix(c, vec3(.94, 1., 1.07) * base * (.55 + .75 * deck), min(cover * 1.25, 1.)); }
+  return grade(c / (1. + max(dot(c, vec3(.21, .72, .07)) - .6, 0.) * .5)); // the sky keeps its detail, as in a well exposed photo
 }
 vec3 sea(vec3 d, float spread, vec3 from) {
   float t = from.y / max(-d.y, .012); vec2 p = from.xz + d.xz * t; float far = smoothstep(3., 160., t);
@@ -73,12 +79,13 @@ vec3 sea(vec3 d, float spread, vec3 from) {
     slope += w * e * cos(x) * a * f; p += w * e * cos(x) * a * .22; a *= .8; f *= 1.27; turn += 2.39996; }
   slope *= mix(.95, .12, far);
   vec3 n = normalize(vec3(-slope.x, 1., -slope.y)), r = reflect(d, n); r.y = abs(r.y) + .05; r = normalize(r);
-  float fresnel = .02 + .98 * pow(1. - max(dot(-d, n), 0.), 5.); float foam = smoothstep(.62, .95, length(slope)) * (1. - far) * noise(p * 5.) ;
+  float fresnel = .02 + .98 * pow(clamp(1. - dot(-d, n), 0., 1.), 5.); float foam = smoothstep(.62, .95, length(slope)) * (1. - far) * noise(p * 5.) ;
   vec3 deep = vec3(.006, .045, .07) * dot(skyLight, vec3(.45)) + vec3(.01, .11, .11) * skyLight * max(slope.x + .12, 0.) * .5;
   vec3 c = mix(deep, air(r, spread * 3. + 14.), clamp(fresnel, 0., 1.)); c = mix(c, skyLight * .5, foam * .5);
   return mix(c, air(normalize(vec3(d.x, .05, d.z)), spread + 8.), smoothstep(140., 900., t));
 }
 vec3 outside(vec3 d, float spread, vec3 from) {
+  if (water > 1.5) return air(normalize(vec3(d.x, d.y < 0. ? d.y - .035 : d.y * .85 + .15, d.z)), spread); // open ice: the shore between snow and sky is skipped
   if (water > .5 && d.y < 0.) return sea(d, spread, from);
   return air(water > .5 ? normalize(vec3(d.x, d.y * .96 + .05, d.z)) : d, spread); // lifted, to leave the photograph's own land below the horizon
 }
@@ -94,7 +101,7 @@ vec3 room3(vec3 d, vec3 p, float r) {
   vec2 t = q * .62; vec3 col = lin(texture(wood, t).rgb), rel = texture(woodRelief, t).rgb;
   vec3 n = normalize(vec3((rel.r - .5) * 1.6, 1., (rel.g - .5) * 1.6)), v = -w;
   vec3 refl = reflect(w, n); vec3 irr = pano(room, normalize(vec3(-q.x * .3, 1., -q.y * .3)), 700.) * .55 + pano(room, vec3(.35, .5, -.79), 500.) * .35;
-  vec3 near3 = col * vec3(.84, .77, .73) * irr * 1.75 + pano(room, refl, 70.) * (.025 + .3 * pow(1. - max(dot(v, n), 0.), 5.)) * (1.2 - rel.b * .4);
+  vec3 near3 = col * vec3(.84, .77, .73) * irr * 1.75 + pano(room, refl, 70.) * (.025 + .3 * pow(clamp(1. - dot(v, n), 0., 1.), 5.)) * (1.2 - rel.b * .4);
   return mix(far, near3 * mix(.82, 1.06, rel.b), near);
 }
 vec3 floorAt(vec3 d, vec3 p, float r) { return isVideo > .5 ? feed(p) : room3(d, p, r); }
@@ -104,8 +111,8 @@ vec3 wall(vec3 p, vec3 d, float dist, float depth) {
   float a = atan(p.z, p.x), s = clamp(p.y / len, 0., 1.), R = dot(p.xz, p.xz);
   vec2 round0 = vec2(cos(a), sin(a)); float wob = (noise(round0 * 1.4 + 9.) - .5) * .06 + (noise(round0 * 4.5 + p.y * 3.) - .5) * .02;
   float band = min(depth, len - p.y); // distance from the nearer surface
-  vec4 st = texture(strata, vec2(clamp(s + wob * .35 * smoothstep(0., .1, s) * smoothstep(1., .9, s) * 4.1 / len, 0., 1.), .5));
-  float shore = (fbm(round0 * 3.5 + p.y * 2.) - .47) * 1.5 + (noise(round0 * 17. + p.y * 9.) - .5) * .35, heat = st.r, molten = smoothstep(.3, .62, texture(strata, vec2(clamp(s + shore * .16 / max(len, 4.) * smoothstep(0., .1, s) * smoothstep(1., .9, s), 0., 1.), .5)).b), dirt = 1. - smoothstep(-.05, .05, band - hSoil + wob * 1.6);
+  vec4 st = texture(strata, vec2(clamp(s + wob * .35 * smoothstep(0., .1, s) * (1. - smoothstep(.9, 1., s)) * 4.1 / len, 0., 1.), .5));
+  float shore = (fbm(round0 * 3.5 + p.y * 2.) - .47) * 1.5 + (noise(round0 * 17. + p.y * 9.) - .5) * .35, heat = st.r, molten = smoothstep(.3, .62, texture(strata, vec2(clamp(s + shore * .16 / max(len, 4.) * smoothstep(0., .1, s) * (1. - smoothstep(.9, 1., s)), 0., 1.), .5)).b), dirt = 1. - smoothstep(-.05, .05, band - hSoil + wob * 1.6);
   // Texture steps by hand, so the wrap-around of the angle leaves no seam.
   vec3 px = dFdx(p), py = dFdy(p); vec2 gx = vec2((p.x * px.z - p.z * px.x) / R, px.y), gy = vec2((p.x * py.z - p.z * py.x) / R, py.y);
   vec2 k = vec2(4. / (2. * PI), .62), t = vec2(a + p.y * .21, p.y) * k; gx.x += gx.y * .21; gy.x += gy.y * .21; gx *= k; gy *= k; // twisted, so repeats never line up into rays
@@ -140,7 +147,7 @@ vec3 wall(vec3 p, vec3 d, float dist, float depth) {
   ripple = mix(ripple, .47, calm); slopeX *= 1. - calm; // no glitter in the distance
   // Temperature varies smoothly from skin to melt; the ripples lean toward or away from the light of the hotter metal ahead.
   float melt = clamp(heat - .02 - .62 * smoothstep(.24, .78, swell) * (1.15 - heat) * 2.2 - .3 * (ripple - .47), .16, 1.);
-  vec3 liquid = incandescent(melt) * (.62 + .9 * smoothstep(.62, .3, ripple)) * (1. + slopeX * 7.);
+  vec3 liquid = incandescent(melt) * (.62 + .9 * (1. - smoothstep(.3, .62, ripple))) * (1. + slopeX * 7.);
   liquid += incandescent(min(heat + .1, 1.)) * pow(clamp(.5 + slopeX * 6., 0., 1.), 6.) * .7; liquid *= mix(.68, .52, through); // an exposure a camera would choose
   c = mix(c + stone, liquid, molten);
   // Glowing haze between you and the wall
@@ -169,7 +176,7 @@ void main() {
     c = outside(d, 1., eye - vec3(0., len, 0.));
     if (d.y < 0.) { vec3 q = eye + d * ((len - eye.y) / d.y); float r = length(q.xz), w = fwidth(r) * 1.2 + .002;
       c *= 1. - .6 * exp(-max(r - 1., 0.) * 7.); c += incandescent(.6) * .05 * glow * exp(-max(r - 1., 0.) * 3.);
-      if (r < 1. + w) c = mix(bore(vec3(q.xz * min(1., .999 / r), len).xzy, d, 0., 1.), c, smoothstep(1. - w, 1. + w, r)); }
+      if (r < 1. + w) c = mix(bore(vec3(q.xz * min(1., .999 / max(r, 1e-3)), len).xzy, d, 0., 1.), c, smoothstep(1. - w, 1. + w, r)); }
     result = vec4(c, 0.); return;
   }
   if (through > .5) { result = vec4(bore(eye, d, 0., 1.), 0.); return; }
@@ -181,10 +188,10 @@ void main() {
     float edge = max(r - 1., 0.);
     ground *= 1. - cut * (.5 * exp(-edge * 26.) + .22 * exp(-edge * 5.));                          // the floor darkens where it is cut
     ground += cut * (ground + .02) * hot * glow * open * (.5 * exp(-edge * 7.) + .07 * exp(-edge * 1.6)); // and catches the glow
-    ground += cut * roomLight * .22 * smoothstep(.012, .004, abs(edge - .009)) * (.5 + .5 * dot(normalize(p.xz), vec2(-.6, .8))); // a fine beveled edge
+    ground += cut * roomLight * .22 * (1. - smoothstep(.004, .012, abs(edge - .009))) * (.5 + .5 * dot(p.xz / max(length(p.xz), 1e-3), vec2(-.6, .8))); // a fine beveled edge
     c = ground;
   }
-  if (r < 1. + w && cut > .5) { float m = smoothstep(1. - w, 1. + w, r); vec3 q = p; q.xz *= min(1., .9995 / max(r, 1e-4)); vec3 shiver = normalize(d + glow * .006 * smoothstep(1., .55, r) * (vec3(noise(d.xz * 34. + time * 1.3), 0., noise(d.zx * 34. - time * 1.1 + 9.)) - vec3(.5, 0., .5))), hole = bore(q, shiver, t, 1.); c = r > 1. - w ? mix(hole, c, m) : hole; raw *= m; }
+  if (r < 1. + w && cut > .5) { float m = smoothstep(1. - w, 1. + w, r); vec3 q = p; q.xz *= min(1., .9995 / max(r, 1e-4)); vec3 shiver = normalize(d + glow * .006 * (1. - smoothstep(.55, 1., r)) * (vec3(noise(d.xz * 34. + time * 1.3), 0., noise(d.zx * 34. - time * 1.1 + 9.)) - vec3(.5, 0., .5))), hole = bore(q, shiver, t, 1.); c = r > 1. - w ? mix(hole, c, m) : hole; raw *= m; }
   result = vec4(c, raw);
 }`.replace(/EYE/g, EYE.toFixed(2));
 
@@ -202,8 +209,8 @@ const FINISH = {
       if (speed > .01) { vec2 mid = .5 + shift * .5; for (int i = 1; i < 11; i++) s += texture2D(tDiffuse, mid + (vUv - mid) * (1. - speed * .055 * (float(i) + hash(vUv * 713. + time) - .5) / 10.)); s /= 11.; }
       vec3 col = mix(pow(film(s.rgb), vec3(1. / 2.2)), pow(clamp(s.rgb, 0., 1.), vec3(1. / 2.2)), clamp(s.a, 0., 1.));
       for (int i = 0; i < 3; i++) { if (rain + snow < .01) break; float k = float(i), z = 1. + k * .8; vec2 q = vec2(c.x * aspect, c.y);
-        if (snow > .01) { q = q * z * 9. + vec2(sin(time * .6 + k * 2. + c.y * 5.) * .5, time * (.9 + k * .2)); vec2 id = floor(q), f = fract(q) - .5 - (vec2(hash(id), hash(id + 7.)) - .5) * .7; col += (1. - dark * .7) * .75 * snow * smoothstep(.09, .02, length(f)) * step(.45, hash(id + 3.)); }
-        else { q = vec2((q.x + q.y * .06) * z * 34., q.y * z * 1.7 + time * (4.6 + k)); vec2 id = vec2(floor(q.x), 0.); q.y += hash(id) * 9.; id.y = floor(q.y); vec2 f = fract(q); col += (1. - dark * .6) * .17 * rain * smoothstep(.09, .0, abs(f.x - .5)) * smoothstep(0., .3, f.y) * smoothstep(.55, .3, f.y) * step(.55, hash(id + 5.)); } }
+        if (snow > .01) { q = q * z * 9. + vec2(sin(time * .6 + k * 2. + c.y * 5.) * .5, time * (.9 + k * .2)); vec2 id = floor(q), f = fract(q) - .5 - (vec2(hash(id), hash(id + 7.)) - .5) * .7; col += (1. - dark * .7) * .75 * snow * (1. - smoothstep(.02, .09, length(f))) * step(.45, hash(id + 3.)); }
+        else { q = vec2((q.x + q.y * .06) * z * 34., q.y * z * 1.7 + time * (4.6 + k)); vec2 id = vec2(floor(q.x), 0.); q.y += hash(id) * 9.; id.y = floor(q.y); vec2 f = fract(q); col += (1. - dark * .6) * .17 * rain * (1. - smoothstep(0., .09, abs(f.x - .5))) * smoothstep(0., .3, f.y) * (1. - smoothstep(.3, .55, f.y)) * step(.55, hash(id + 5.)); } }
       col *= 1. - .34 * smoothstep(.35, .95, length(c * vec2(min(aspect, 1.3), min(1. / aspect, 1.3)))) * (1. - s.a * .6);
       col += (hash(vUv * 917. + fract(time)) - .5) * .018; gl_FragColor = vec4(col, 1.);
     }`,
@@ -219,7 +226,7 @@ export function createTunnel(canvas) {
   const v3 = (...a) => ({ value: new THREE.Vector3(...a) }), f1 = value => ({ value });
   const u = {
     eye: v3(), look: { value: new THREE.Matrix3() }, toWorld: { value: new THREE.Matrix3() }, tanFov: { value: new THREE.Vector2(1, 1) }, videoFit: { value: new THREE.Vector2(1, 1) }, facing: { value: new THREE.Vector2(1, 0) }, shift: { value: new THREE.Vector2() }, pixel: f1(.001),
-    time: f1(0), len: f1(SHORT), open: f1(0), plug: f1(0), fish: f1(0), daylight: f1(1), wet: f1(0), cloud: f1(.2), water: f1(0), isVideo: f1(0), envMix: f1(0), through: f1(0), arrive: f1(0), glow: f1(0), gainA: f1(1), gainB: f1(1),
+    time: f1(0), len: f1(SHORT), open: f1(0), plug: f1(0), fish: f1(0), daylight: f1(1), wet: f1(0), cloud: f1(.2), water: f1(0), night: f1(0), lowSun: f1(0), murk: f1(1), isVideo: f1(0), envMix: f1(0), through: f1(0), arrive: f1(0), glow: f1(0), gainA: f1(1), gainB: f1(1),
     floorUp: v3(0, -1, 0), roomLight: v3(.9, .87, .84), skyLight: v3(1, 1, 1), hot: v3(), tintA: v3(1, 1, 1), tintB: v3(1, 1, 1), hSoil: f1(.42),
     strata: { value: strata }, room: { value: blank }, envA: { value: blank }, envB: { value: blank }, video: { value: blank },
     wood: { value: blank }, woodRelief: { value: blank }, soil: { value: blank }, soilRelief: { value: blank }, rock: { value: blank }, rockRelief: { value: blank }, crackRelief: { value: blank },
@@ -238,25 +245,29 @@ export function createTunnel(canvas) {
     }, error => { cache.delete(name); throw error; }));
     return cache.get(name);
   };
-  let shown = { name: '', gain: 1 }, wanted = null, fading = false, big = ''; // big: which photograph is on screen at full size
+  let shown = { name: '', gain: 1 }, asked = { key: '' }, fading = null, big = ''; // big: which photograph is on screen at full size
+  const drop = (name, t) => { cache.delete(name); t.dispose(); };
   async function show(next, full) {
-    if (fading) { wanted = [next, full]; return; }
-    if (shown.name === next.name && shown.gain === next.gain && shown.water === next.water && (!full || big === next.name)) return;
-    fading = true;
-    try {
-      const keepBig = big === next.name, t = await load(full || keepBig ? next.name : `${next.name}-small`);
+    full ||= asked.full && asked.name === next.name; // a change of light must not cancel the sharp picture
+    const key = [next.name, next.gain, next.water, next.low, full].join(); if (key === asked.key) return;
+    const mine = asked = { key, full, name: next.name };
+    let sharp = full, t;
+    try { t = await load(full ? next.name : `${next.name}-small`); } catch { sharp = false; t = await load(`${next.name}-small`).catch(() => null); }
+    while (fading) await fading;
+    if (mine !== asked || !t) { if (sharp && t && asked.name !== next.name && big !== next.name) drop(next.name, t); return; } // someone moved on while this one was on its way
+    fading = (async () => {
       u.envB.value = t; u.gainB.value = next.gain; u.tintB.value.fromArray(next.tint);
-      const same = shown.name === next.name && shown.water === next.water; if (!shown.name || shown.water !== next.water) u.water.value = next.water ? 1 : 0;
+      const same = shown.name === next.name && shown.water === next.water; if (!shown.name || shown.water !== next.water) u.water.value = next.water;
       const start = performance.now(), time = shown.name ? (same ? 500 : 380) : 1;
       await new Promise(done => { api.fade = now => { u.envMix.value = smooth(0, 1, (now - start) / time); if (now - start >= time) { api.fade = null; done(); } }; });
       const old = u.envA.value; u.envA.value = t; u.envMix.value = 0; u.gainA.value = next.gain; u.tintA.value.copy(u.tintB.value);
-      if (full || keepBig) { if (big && big !== next.name && old !== t) { cache.delete(big); old.dispose(); } big = next.name; } else if (big) { cache.delete(big); old.dispose(); big = ''; }
-      shown = next;
-    } catch { /* offline: the last picture stays */ }
-    fading = false; if (wanted) { const w = wanted; wanted = null; show(...w); }
+      if (big && old !== t) drop(big, old);
+      big = sharp ? next.name : ''; shown = next;
+    })();
+    await fading; fading = null;
   }
 
-  let middle = null, biome = 'sea', altitude = 40, zoom = 1, view = { w: 1, h: 1 }, wetGoal = 0, cloudGoal = .2, rainKind = 'rain', plug = 0, plugSpeed = 0, plugTime = 0, plugFrom = 0, drilled = false, seen = null, feedAt = 0, feedTexture = null, lastTravel = 0;
+  let nightGoal = 0, lowGoal = 0, middle = null, biome = 'sea', altitude = 40, zoom = 1, view = { w: 1, h: 1 }, wetGoal = 0, cloudGoal = .2, rainKind = 'rain', plug = 0, plugSpeed = 0, plugTime = 0, plugFrom = 0, drilled = false, seen = null, feedAt = 0, feedTexture = null, lastTravel = 0;
   const goal = new Float32Array(STRATA * 4), skyGoal = new THREE.Vector3(1, 1, 1), roomGoal = new THREE.Vector3(.9, .87, .84);
   const tiny = Object.assign(document.createElement('canvas'), { width: 4, height: 4 }).getContext('2d', { willReadFrequently: true });
   const DOWN = new THREE.Vector3(0, -1, 0), UP = new THREE.Vector3(0, 1, 0), FLIP = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), Math.PI);
@@ -265,11 +276,12 @@ export function createTunnel(canvas) {
   function currentScene() {
     const when = altitude > 9 ? 0 : altitude > -6 ? 1 : 2, [name, gain] = SCENES[biome][when], low = when === 1 && !/sunrise|sunset/.test(name);
     const dusk = low ? clamp((altitude + 6) / 15) : 1, iceNight = biome === 'ice' && when === 2;
-    return { name, gain: gain * (low ? .55 + .6 * dusk : 1), water: biome === 'sea', when, tint: low ? [1.12, .9, .82] : iceNight ? [.7, .85, 1.25] : when === 2 && name !== 'shanghai_bund' ? [.8, .92, 1.2] : [1, 1, 1] };
+    return { name, gain: Math.round(gain * (low ? .55 + .6 * dusk : 1) * 20) / 20 || gain, low, water: biome === 'sea' ? 1 : biome === 'ice' ? 2 : 0, when, tint: low ? [1.3, .88, .66] : iceNight ? [.7, .85, 1.25] : when === 2 && name !== 'shanghai_bund' ? [.8, .92, 1.2] : [1, 1, 1] };
   }
   function changeSky(full = false) {
-    const s = currentScene(), p = photos[s.name], c = s.water && s.when === 2 ? [.6, .7, .9] : p.sky.map(v => Math.min(v, 1.6));
+    const s = currentScene(), p = photos[s.name], c = s.water === 1 && s.when === 2 ? [.6, .7, .9] : p.sky.map(v => Math.min(v, 1.6));
     skyGoal.set(c[0] * s.gain, c[1] * s.gain, c[2] * s.gain).multiplyScalar(1 - cloudGoal * .3); show(s, full);
+    nightGoal = s.when === 2 ? 1 : 0; lowGoal = s.low && biome !== 'city' ? 1 : 0; u.murk.value = biome === 'city' || biome === 'forest' ? 0 : 1; // windows and leaves are too easily taken for sky
   }
 
   const api = {
@@ -277,7 +289,8 @@ export function createTunnel(canvas) {
     async load(onProgress) {
       const jobs = [['room', 'brown_photostudio_01'], ['wood', 'wood_floor', 1], ['woodRelief', 'wood_floor-relief', 1], ['soil', 'brown_mud_dry', 1], ['soilRelief', 'brown_mud_dry-relief', 1], ['rock', 'rock_face_03', 1], ['rockRelief', 'rock_face_03-relief', 1], ['crackRelief', 'mud_cracked_dry_03-relief', 1]];
       const small = [...new Set(Object.values(SCENES).flat().map(s => s[0]))]; let done = 0; const step = () => onProgress?.(++done / (jobs.length + small.length));
-      await Promise.all([...jobs.map(([slot, name, tile]) => load(name, tile).then(t => { u[slot].value = t; step(); })), ...small.map(n => load(`${n}-small`).then(step))]);
+      const tryLoad = (name, tile) => load(name, tile).catch(() => load(name, tile)).catch(() => null); // one lost picture must not keep the window shut
+      await Promise.all([...jobs.map(([slot, name, tile]) => tryLoad(name, tile).then(t => { if (t) u[slot].value = t; step(); })), ...small.map(n => tryLoad(`${n}-small`).then(step))]);
     },
     /** Heat and matter along the line. Soil and crust are drawn thicker than life at both ends, or they could not be seen. */
     setLayers(layers) {
@@ -343,7 +356,7 @@ export function createTunnel(canvas) {
         for (let i = 0; i < 64; i += 4) for (let c = 0; c < 3; c++) s[c] += (px[i + c] / 255) ** 2.2 / 16; roomGoal.fromArray(s).multiplyScalar(2.2).addScalar(.06);
         const va = seen.videoWidth / seen.videoHeight, sa = view.w / view.h; u.videoFit.value.set(va > sa ? sa / va : 1, va > sa ? 1 : va / sa);
       }
-      u.roomLight.value.lerp(roomGoal, slow); u.skyLight.value.lerp(skyGoal, slow); u.cloud.value = lerp(u.cloud.value, cloudGoal, slow);
+      u.roomLight.value.lerp(roomGoal, slow); u.skyLight.value.lerp(skyGoal, slow); u.cloud.value = lerp(u.cloud.value, cloudGoal, slow); u.night.value = lerp(u.night.value, nightGoal, ease); u.lowSun.value = lerp(u.lowSun.value, lowGoal * clamp((9 - altitude) / 6), ease);
 
       // Camera
       q.setFromUnitVectors(DOWN, axis).multiply(FLIP); inv.copy(q).invert(); camera.quaternion.copy(inv).multiply(world);

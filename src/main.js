@@ -15,7 +15,14 @@ const SHOWPIECES = [['Cape Town', -33.92, 18.42], ['Perth', -31.95, 115.86], ['H
 const OPENS_AT = 3; // degrees below the horizon; shallower lines barely scratch the crust
 const DEPTHS = ['crust', 'upper-mantle', 'lower-mantle', 'outer-core', 'inner-core'];
 
-const canvas = document.getElementById('scene'), tunnel = createTunnel(canvas);
+const canvas = document.getElementById('scene'), tunnel = openTunnel();
+function openTunnel() {
+  try { return createTunnel(canvas); } catch (error) {
+    const box = document.getElementById('loading'); box.style.animation = 'none';
+    box.querySelector('div').innerHTML = '<strong>This window needs 3D graphics</strong><p>Your browser has them turned off or does not support them. Try an up-to-date Chrome, Safari, Firefox or Edge.</p>';
+    throw error;
+  }
+}
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
 const turn = d => ((d + 540) % 360 + 360) % 360 - 180; // shortest way round, in degrees
 const rad = Math.PI / 180;
@@ -64,6 +71,7 @@ function moveFall(dt) {
 
 // --- What is on the other side
 function read(force) {
+  if (!loaded) return;
   if (mode === 'looking' || force) {
     const next = aim.dip > OPENS_AT ? exitPoint(home, aim.heading, aim.dip) : null;
     if (mode === 'looking') {
@@ -77,15 +85,15 @@ function read(force) {
       tunnel.setLayers(layersAlong(Math.max(aim.dip, OPENS_AT)));
     }
   }
+  if (goal && sensing && mode === 'looking') {
+    const want = aimAt(home, goal), done = !!exit && aimAt(exit, goal).dip * 2 * 111.2 < 200;
+    ui.setGuide({ turn: turn(want.heading - aim.heading), tilt: want.dip - aim.dip, done, name: goal.name });
+    if (done) { const g = goal; setTimeout(() => { if (goal === g) { goal = null; ui.setGuide(null); } }, 2500); }
+  }
   if (!exit) { ui.setReading({ place: null, time: null, weather: null, aim, exit: null, layers: [], from: home, mode: 'closed' }); setAir(null); return; }
   const now = new Date(), light = sun(exit.lat, exit.lon, now), layers = layersAlong(aim.dip);
   tunnel.setSky(light, weather); setAir(light, layers);
   ui.setReading({ place: { ...place, subtitle: subtitle(place, ui.settings.units) }, time: { ...localTime(place.tz, exit.lon, now), sun: light }, weather, aim, exit, layers, from: home, mode, depth: depthNow(layers), scene: mode === 'there' ? { label: photoLabel(), credit: 'Poly Haven' } : null });
-  if (goal && sensing) {
-    const want = aimAt(home, goal), t = turn(want.heading - aim.heading), d = want.dip - aim.dip, away = aimAt(exit, goal).dip * 2 * 111.2;
-    ui.setGuide({ turn: t, tilt: d, done: away < 200, name: goal.name });
-    if (away < 200) { const g = goal; setTimeout(() => { if (goal === g) { goal = null; ui.setGuide(null); } }, 2500); }
-  }
 }
 // How far along the real line the fall has come. The picture is densest with rock halfway, and so is this.
 function depthNow(layers) {
@@ -160,19 +168,25 @@ addEventListener('keyup', e => keys.delete(e.key)); addEventListener('blur', () 
 // --- Your own floor through the camera
 const video = Object.assign(document.createElement('video'), { muted: true, playsInline: true, id: 'floor' });
 canvas.before(video);
+let floorAsk = 0;
 async function setFloor(kind) {
+  const mine = ++floorAsk;
   video.srcObject?.getTracks().forEach(t => t.stop()); video.srcObject = null; tunnel.setFloor(null);
   if (kind !== 'camera') return;
+  let stream;
   try {
-    const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' }, audio: false });
-    if (ui.settings.floor !== 'camera') { stream.getTracks().forEach(t => t.stop()); return; }
-    video.srcObject = stream; await video.play(); tunnel.setFloor(video);
-  } catch { ui.setSetting('floor', 'photo'); ui.toast('No camera, so here is a photographed floor instead.'); }
+    stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' }, audio: false });
+    if (mine !== floorAsk) { stream.getTracks().forEach(t => t.stop()); return; }
+    video.srcObject = stream; await video.play(); if (mine === floorAsk) tunnel.setFloor(video);
+  } catch {
+    stream?.getTracks().forEach(t => t.stop()); if (mine !== floorAsk) return;
+    ui.setSetting('floor', 'photo'); ui.toast('No camera, so here is a photographed floor instead.'); }
 }
 
 // --- What the interface asks for
+function leave() { if (mode !== 'looking') { mode = 'looking'; fall = 0; canvas.style.opacity = 1; } } // a new window: no way back through the old one
 function setHome(p, quiet) {
-  if (mode !== 'looking') { mode = 'looking'; fall = 0; canvas.style.opacity = 1; } // a new window: no way back through the old one
+  leave();
   home = { name: p.name, country: p.country, lat: p.lat, lon: p.lon };
   try { localStorage.setItem('home', JSON.stringify(home)); } catch { /* private window: forgotten next time */ }
   setLocation(home); if (!sensing) aim = firstAim(); read(true); if (!quiet) ui.toast(`Your window is now in ${home.name}.`);
@@ -203,32 +217,35 @@ async function useSensors() {
   return motion;
 }
 function dragMode() { stopSensors(); sensing = false; sensorAim = null; aim = { ...aim, dip: clamp(aim.dip, -30, 90), roll: 0 }; }
-let undo = null;
+let undo = null, loaded = false;
+const progress = [0, 0], step = i => p => { progress[i] = p; ui?.setProgress(progress[0] * .3 + progress[1] * .62); };
+const places = loadPlaces(step(0));
 
 ui = createUI(document.getElementById('ui'), {
   onStart() { sound.unlock(); started = true; },
   onUseSensors: useSensors, onDragMode: dragMode, onFall: startFall, onReturn: startReturn, onHome: p => setHome(p),
   async onLocate() {
-    const here = await locate(); if (!here) return null;
+    const here = await locate(); if (!here) return null; await places;
     setHome({ name: whatIsAt(here.lat, here.lon).nearest.name, ...here }, true); return home;
   },
   onFind(p) {
+    if (p && aimAt(home, p).dip < 3.5) { ui.toast(`${p.name} is too close: the line would barely leave the ground. Pick a place farther away.`); return; }
     goal = p; if (!p) { ui.setGuide(null); return; }
     if (mode === 'there') startReturn();
     if (!sensing) { glide = p; goal = null; }
   },
   onReset() {
     if (mode === 'falling' || mode === 'returning') return;
-    undo = { home, aim: { ...aim }, zoom, compassOffset }; if (mode === 'there') startReturn();
+    undo = { home, aim: { ...aim }, zoom, compassOffset }; leave();
     home = SEATTLE; try { localStorage.removeItem('home'); } catch { /* nothing stored */ }
     setLocation(home); compassOffset = 0; zoom = tunnel.setZoom(1); goal = glide = null; ui.setGuide(null); if (!sensing) aim = firstAim(); read(true);
   },
   onUndoReset() { if (!undo) return; setHome(undo.home, true); aim = undo.aim; zoom = tunnel.setZoom(undo.zoom); compassOffset = undo.compassOffset; undo = null; read(true); },
-  onSetting: applySetting, onSearch: text => search(text),
+  onSetting: applySetting, onSearch: text => places.then(() => search(text), () => []),
 });
 
 // --- Every frame
-let last = performance.now(), sinceRead = 0, slow = 0, ratio = Math.min(devicePixelRatio, 2), started = false;
+let last = performance.now(), sinceRead = 0, pace = .016, frames = 0, trial = null, ratio = Math.min(devicePixelRatio, 2), started = false;
 function frame(now) {
   requestAnimationFrame(frame);
   const real = (now - last) / 1000, dt = Math.min(real, .05); last = now;
@@ -249,15 +266,21 @@ function frame(now) {
   if ((sinceRead += dt) > .1) { sinceRead = 0; read(); findMiddle(); }
   tunnel.draw(dt, { world, axis, open, fall, there });
   // Slow phones get fewer pixels rather than fewer frames.
-  slow = slow * .97 + (real > .024 && real < .2 ? 1 : 0) * .03;
-  if (slow > .6 && ratio > .9) { ratio *= .82; slow = 0; resize(); }
+  if (real < .2 && adapting) { pace += (real - pace) * .03; if (++frames > 100) checkPace(); }
+}
+let adapting = true; const leastRatio = devicePixelRatio > 1 ? 1 : .6;
+// If fewer pixels do not make it faster, the phone itself is holding the pace (a battery saver, say): keep the sharp picture.
+function checkPace() {
+  frames = 0; if (pace < .024) { trial = null; return; }
+  if (trial && pace > trial.pace * .9) { ratio = trial.ratio; adapting = false; } else if (ratio > leastRatio) { trial = { ratio, pace }; ratio = Math.max(leastRatio, ratio * .72); } else return;
+  resize();
 }
 const resize = () => tunnel.resize(innerWidth, innerHeight, ratio);
 addEventListener('resize', resize);
 
 const fonts = document.fonts.load('600 32px "Archivo Variable"');
-const progress = [0, 0], step = i => p => { progress[i] = p; ui.setProgress(progress[0] * .3 + progress[1] * .62); };
-Promise.all([loadPlaces(step(0)), tunnel.load(step(1)), fonts]).then(() => {
+Promise.all([places, tunnel.load(step(1)), fonts]).then(() => {
+  loaded = true;
   search('a'); // the first search builds the index
   ui.setProgress(.95); setLocation(home); resize();
   for (const key of ['volume', 'muted']) applySetting(key, ui.settings[key]);

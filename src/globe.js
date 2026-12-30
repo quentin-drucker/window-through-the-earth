@@ -23,7 +23,7 @@ void main() {
   vec3 day = mix(vec3(.05, .09, .14), pow(texture2D(map, u).rgb, vec3(.82)) * 1.3, loaded);
   float height = dot(normalize(p), sun), lit = smoothstep(-.1, .2, height);
   vec3 c = day * (.2 * vec3(.7, .88, 1.25) + lit * (.35 + .75 * max(height, 0.)));
-  c += day * vec3(1.1, .38, .12) * smoothstep(-.12, 0., height) * smoothstep(.16, 0., height) * .5;
+  c += day * vec3(1.1, .38, .12) * smoothstep(-.12, 0., height) * (1. - smoothstep(0., .16, height)) * .5;
   float edge = 1. - max(seen.z, 0.);
   c += vec3(.2, .45, .85) * pow(edge, 3.) * (.1 + .7 * lit);
   gl_FragColor = vec4(c, 1.);
@@ -41,8 +41,8 @@ const INSIDE = `uniform vec3 ramp[5]; varying vec3 p;
 void main() {
   float r = length(p), w = fwidth(r); vec3 c = ramp[0]; float top = 1.;
   float edge[4]; edge[0] = .985; edge[1] = .895; edge[2] = .546; edge[3] = .192;
-  for (int i = 0; i < 4; i++) { float k = smoothstep(edge[i] + w, edge[i] - w, r); c = mix(c, ramp[i + 1], k); top = mix(top, edge[i], k); }
-  c *= .8 + .32 * smoothstep(0., .36, top - r) + .24 * smoothstep(.24, 0., r);
+  for (int i = 0; i < 4; i++) { float k = 1. - smoothstep(edge[i] - w, edge[i] + w, r); c = mix(c, ramp[i + 1], k); top = mix(top, edge[i], k); }
+  c *= .8 + .32 * smoothstep(0., .36, top - r) + .24 * (1. - smoothstep(0., .24, r));
   gl_FragColor = vec4(c, 1.);
   #include <colorspace_fragment>
 }`;
