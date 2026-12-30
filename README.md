@@ -48,7 +48,7 @@ Your location and the camera picture stay on your device. The weather service ge
   the depths where it enters and leaves each layer.
 - **A bug only a phone could show.** The first version drew just the rim of the hole on a real phone. The angle at the exact
   center of the shaft is undefined, and that phone's chip turned it into garbage that wiped out the picture. Forcing the same
-  garbage on a computer reproduced it, and that is now one of the checks.
+  garbage on a computer reproduced the fault, which is how it was found and fixed.
 - **It adapts.** The picture lowers its sharpness when frames come too slowly, and only the photographs you need are loaded.
 
 ## Run it
