@@ -187,6 +187,8 @@
   #ui .name { --size: 32px; --cap: 44px; height: 50px; }
   #ui [data-host=small] { max-width: 190px; }
   #ui h1 { font-size: 40px; }
+  #ui .rail button { min-width: 0; padding: 0 11px; }
+  #ui .rail .fall { min-width: 200px; padding: 0 18px; font-size: 21px; }
 }
 
 /* Upright: the far side across the top, the line laid flat above the controls */
