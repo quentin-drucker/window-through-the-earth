@@ -4,6 +4,8 @@
 
 **[Open the window](https://quentin-drucker.github.io/window-through-the-earth/)** (best on a phone) · [Watch the trailer](https://quentin-drucker.github.io/window-through-the-earth/trailer.mp4) (47 s, with sound)
 
+https://github.com/user-attachments/assets/a953f84e-457b-4a6e-86b6-037bad997106
+
 Point your phone at the floor and look straight through the planet. At the far end is the real place where that line
 comes out: the nearest town, its local time, and whether the sun is up there right now. Then fall through and stand there.
 
