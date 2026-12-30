@@ -32,7 +32,7 @@ let home = saved(), ui;
 let aim = firstAim(), sensing = false, compassOffset = 0, sensorAim = null, zoom = 1;
 let mode = 'looking', fall = 0, open = 0, wasOpen = false, spin = { x: 0, y: 0 }, glide = null, goal = null;
 let look = { yaw: 0, pitch: 8 }, landed = null; // the pose on the far side, and how the phone was held on landing
-let place = null, exit = null, weather = null, weatherAtPoint = null, weatherJob = null, weatherTimer = 0;
+let place = null, exit = null, weather = null, weatherAtPoint = null, weatherAsked = null, weatherJob = null, weatherTimer = 0;
 
 function firstAim() {
   const options = SHOWPIECES.map(p => aimAt(home, p)).filter(a => a.dip < 80);
@@ -53,7 +53,7 @@ function startFall() {
   glide = goal = null; spin = { x: 0, y: 0 }; ui.setGuide(null); setMode('falling'); sound.fall(duration()); tunnel.settle();
   // Tip the view down from straight up without turning it, so you land facing the way the screen's top pointed.
   const top = new THREE.Vector3(0, 1, 0).applyQuaternion(tunnel.camera.quaternion);
-  look = { yaw: Math.atan2(top.x, top.z) / rad, pitch: 8 }; landed = sensorAim && { facing: facing(sensorAim), dip: Math.max(sensorAim.dip, 20) };
+  look = { yaw: Math.atan2(top.x, top.z) / rad, pitch: 8 }; landed = sensorAim && heldAs(sensorAim);
 }
 function startReturn() { if (mode === 'there') { setMode('returning'); sound.fall(duration()); } }
 const gentle = () => ui.settings.motion === 'gentle';
@@ -64,7 +64,7 @@ function moveFall(dt) {
   if (mode !== 'falling' && mode !== 'returning') return;
   const way = mode === 'falling' ? 1 : -1, before = fall; fall = clamp(fall + way * dt / duration(), 0, 1);
   if (before < .4 && fall >= .4) tunnel.face(look.yaw);
-  if (gentle()) canvas.style.opacity = smooth(0, .45, Math.abs(fall - .5));
+  canvas.style.opacity = gentle() ? smooth(0, .45, Math.abs(fall - .5)) : 1;
   if (fall === 1) { setMode('there'); sound.land(place.biome); }
   if (fall === 0) setMode('looking');
 }
@@ -118,14 +118,15 @@ function setAir(light, layers) {
 }
 // Only asked once the view has rested, so sweeping across the globe does not send a trail of requests.
 function askWeather() {
-  const key = `${Math.round(exit.lat * 2)},${Math.round(exit.lon * 2)}`;
-  if (key === weatherAtPoint) return;
-  weatherAtPoint = key; weather = null; weatherJob?.abort(); clearTimeout(weatherTimer);
+  const point = `${Math.round(exit.lat * 2)},${Math.round(exit.lon * 2)}`, key = `${point},${Math.floor(Date.now() / 18e5)}`; // again every half hour
+  if (key === weatherAsked) return;
+  if (point !== weatherAtPoint) weather = null;
+  weatherAsked = key; weatherAtPoint = point; weatherJob?.abort(); clearTimeout(weatherTimer);
   const { lat, lon } = exit;
   weatherTimer = setTimeout(async () => {
     tunnel.settle();
     const job = weatherJob = new AbortController(), w = await weatherAt(lat, lon, job.signal);
-    if (!job.signal.aborted) { weather = w; if (mode !== 'looking') read(true); }
+    if (!job.signal.aborted) { weather = w ?? weather; if (mode !== 'looking') read(true); }
   }, 600);
 }
 
@@ -156,7 +157,7 @@ function drag(x, y) {
   aim = { heading: (aim.heading + x / across + 360) % 360, dip: clamp(aim.dip + y, -30, 90), roll: 0 };
 }
 const keys = new Set();
-const typing = e => e.target.closest?.('input, textarea, select, [role="dialog"], [role="listbox"]');
+const typing = e => document.querySelector('dialog[open]') || e.target.closest?.('input, textarea, select');
 addEventListener('keydown', e => {
   if (typing(e) || e.ctrlKey || e.metaKey || e.altKey) return;
   if (e.key.startsWith('Arrow')) { keys.add(e.key); glide = null; e.preventDefault(); }
@@ -177,11 +178,18 @@ async function setFloor(kind) {
   try {
     stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' }, audio: false });
     if (mine !== floorAsk) { stream.getTracks().forEach(t => t.stop()); return; }
-    video.srcObject = stream; await video.play(); if (mine === floorAsk) tunnel.setFloor(video);
+    stream.getTracks().forEach(t => { t.onended = checkFloor; }); video.srcObject = stream; await video.play(); if (mine === floorAsk) tunnel.setFloor(video);
   } catch {
     stream?.getTracks().forEach(t => t.stop()); if (mine !== floorAsk) return;
     ui.setSetting('floor', 'photo'); ui.toast('No camera, so here is a photographed floor instead.'); }
 }
+
+// Phones pause or take back the camera while the page is away.
+function checkFloor() {
+  if (document.hidden || !video.srcObject) return;
+  if (video.srcObject.getTracks().some(t => t.readyState === 'ended')) setFloor('camera'); else video.play().catch(() => {});
+}
+document.addEventListener('visibilitychange', checkFloor);
 
 // --- What the interface asks for
 function leave() { if (mode !== 'looking') { mode = 'looking'; fall = 0; canvas.style.opacity = 1; } } // a new window: no way back through the old one
@@ -203,23 +211,24 @@ function facing(a) {
   aimToQuaternion(a, pose); out.set(0, 0, -1).applyQuaternion(pose).add(top.set(0, 1, 0).applyQuaternion(pose));
   return Math.atan2(out.x, -out.z) / rad;
 }
+const heldAs = a => ({ facing: facing(a), dip: Math.max(a.dip, 20) });
 // You arrive with the phone still aimed at the floor, so the horizon stays in view until it is raised above level.
 function followPhone(a) {
   const now = facing(a); look.yaw -= turn(now - landed.facing); landed.facing = now;
   look.pitch = a.dip > 0 ? 8 * Math.min(a.dip / landed.dip, 1) : -a.dip;
 }
 async function useSensors() {
-  compassOffset = 0;
-  const motion = startSensors(a => { sensorAim = a; sensing = true; if (landed && (mode === 'there' || mode === 'falling')) followPhone(a); }, status => {
+  compassOffset = 0; glide = landed = null;
+  const motion = startSensors(a => { sensorAim = a; sensing = true; if (mode === 'there' || mode === 'falling') { landed ??= heldAs(a); followPhone(a); } }, status => {
     if (status === 'no-compass') ui.toast('This phone has no compass, so north is a guess. Drag sideways to correct it.');
   });
   if (ui.settings.floor === 'camera') motion.then(() => setFloor('camera')); // iOS shows one permission question at a time
   return motion;
 }
-function dragMode() { stopSensors(); sensing = false; sensorAim = null; aim = { ...aim, dip: clamp(aim.dip, -30, 90), roll: 0 }; }
+function dragMode() { stopSensors(); sensing = false; sensorAim = null; aim = { ...aim, dip: clamp(aim.dip, -30, 90), roll: 0 }; if (goal) { glide = goal; goal = null; ui.setGuide(null); } }
 let undo = null, loaded = false;
 const progress = [0, 0], step = i => p => { progress[i] = p; ui?.setProgress(progress[0] * .3 + progress[1] * .62); };
-const places = loadPlaces(step(0));
+const places = loadPlaces(step(0)).catch(() => loadPlaces(step(0)));
 
 ui = createUI(document.getElementById('ui'), {
   onStart() { sound.unlock(); started = true; },
@@ -236,7 +245,7 @@ ui = createUI(document.getElementById('ui'), {
   },
   onReset() {
     if (mode === 'falling' || mode === 'returning') return;
-    undo = { home, aim: { ...aim }, zoom, compassOffset }; leave();
+    if (!undo || performance.now() - undo.at > 1000) undo = { home, aim: { ...aim }, zoom, compassOffset, at: performance.now() }; leave(); // a double tap must not overwrite it
     home = SEATTLE; try { localStorage.removeItem('home'); } catch { /* nothing stored */ }
     setLocation(home); compassOffset = 0; zoom = tunnel.setZoom(1); goal = glide = null; ui.setGuide(null); if (!sensing) aim = firstAim(); read(true);
   },
@@ -245,7 +254,7 @@ ui = createUI(document.getElementById('ui'), {
 });
 
 // --- Every frame
-let last = performance.now(), sinceRead = 0, pace = .016, frames = 0, trial = null, ratio = Math.min(devicePixelRatio, 2), started = false;
+let last = performance.now(), sinceRead = 0, times = [], timed = '', trial = null, held = 0, ratio = Math.min(devicePixelRatio, 2), started = false;
 function frame(now) {
   requestAnimationFrame(frame);
   const real = (now - last) / 1000, dt = Math.min(real, .05); last = now;
@@ -264,27 +273,32 @@ function frame(now) {
   moveFall(dt);
   there.setFromAxisAngle(UP, look.yaw * rad).multiply(turned.setFromAxisAngle(ahead.set(1, 0, 0), look.pitch * rad)); 
   if ((sinceRead += dt) > .1) { sinceRead = 0; read(); findMiddle(); }
-  tunnel.draw(dt, { world, axis, open, fall, there });
-  // Slow phones get fewer pixels rather than fewer frames.
-  if (real < .2 && adapting) { pace += (real - pace) * .03; if (++frames > 100) checkPace(); }
+  const covered = document.querySelector('dialog.big[open]');
+  if (!covered) tunnel.draw(dt, { world, axis, open, fall, there });
+  // Slow phones get fewer pixels rather than fewer frames. Compared only within one kind of view: another costs more or less by itself.
+  const view = covered || mode === 'falling' || mode === 'returning' ? '' : mode + wasOpen;
+  if (view !== timed) { timed = view; times = []; if (trial) { ratio = trial.ratio; trial = null; resize(); } }
+  else if (view && real < 2) { times.push(real); if (times.length > 90 || (times.length > 5 && times.reduce((a, b) => a + b) > 2)) checkPace(); }
 }
-let adapting = true; const leastRatio = devicePixelRatio > 1 ? 1 : .6;
 // If fewer pixels do not make it faster, the phone itself is holding the pace (a battery saver, say): keep the sharp picture.
 function checkPace() {
-  frames = 0; if (pace < .024) { trial = null; return; }
-  if (trial && pace > trial.pace * .9) { ratio = trial.ratio; adapting = false; } else if (ratio > leastRatio) { trial = { ratio, pace }; ratio = Math.max(leastRatio, ratio * .72); } else return;
-  resize();
+  const pace = times.sort((a, b) => a - b)[times.length >> 1], tried = trial; times = []; trial = null; // the median ignores hiccups
+  if (tried && pace > tried.pace * .9) { ratio = tried.ratio; held = tried.pace; resize(); return; }
+  const least = devicePixelRatio > 1 && pace < .045 ? 1 : .6; // a phone goes below its plain pixels only when it really crawls
+  if (pace < .024 || pace < held * 1.3 || ratio <= least) return;
+  trial = { ratio, pace }; ratio = Math.max(least, ratio * (pace > .1 ? .5 : .72)); resize();
 }
 const resize = () => tunnel.resize(innerWidth, innerHeight, ratio);
 addEventListener('resize', resize);
 
-const fonts = document.fonts.load('600 32px "Archivo Variable"');
-Promise.all([places, tunnel.load(step(1)), fonts]).then(() => {
+const fonts = document.fonts.load('600 32px "Archivo Variable"').catch(() => {}); // Arial will do
+Promise.all([places, tunnel.load(step(1)), fonts]).then(async () => {
   loaded = true;
   search('a'); // the first search builds the index
   ui.setProgress(.95); setLocation(home); resize();
   for (const key of ['volume', 'muted']) applySetting(key, ui.settings[key]);
-  read(true); tunnel.draw(.016, { world, axis, open: 0, fall: 0, there }); // compiles every shader before the curtain lifts
+  await tunnel.warmUp(); last = performance.now();
+  read(true); tunnel.draw(.016, { world, axis, open: 0, fall: 0, there }); // the small shaders compile here, before the curtain lifts
   requestAnimationFrame(frame); ui.setProgress(1); ui.ready();
-}).catch(error => { console.error(error); ui.toast('The map of the world did not load. Check your connection and reload.'); ui.ready(); });
+}).catch(error => { console.error(error); ui.toast('The map of the world did not load. Check your connection.', { action: 'Reload', onAction: () => location.reload(), stay: true }); ui.ready(); });
 if (import.meta.env.DEV) window.toy = { tunnel, get state() { return { aim, mode, fall, open, exit, place, weather, home, zoom, sensing }; }, set aim(a) { aim = { roll: 0, ...a }; } };

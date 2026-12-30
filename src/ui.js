@@ -2,6 +2,7 @@ import './ui.css';
 import { sun, aimAt, layersAlong } from './earth.js';
 import { whatIsAt } from './places.js';
 import { createGlobe, RAMP } from './globe.js';
+import { label } from './weather.js';
 
 const STORE = 'window-through-the-earth';
 const touch = matchMedia('(hover: none) and (pointer: coarse)').matches;
@@ -288,6 +289,8 @@ export function createUI(root, handlers) {
   const clearFind = cityField($('#f-city'), (p) => { learned('find'); dialogs.find.close(); call('onFind', p); });
   dialogs.find.addEventListener('close', clearFind);
 
+  visualViewport?.addEventListener('resize', () => root.style.setProperty('--seen', `${visualViewport.height}px`));
+
   // ---- Settings
   function showSettings() {
     root.dataset.motion = settings.motion;
@@ -347,16 +350,18 @@ export function createUI(root, handlers) {
   });
 
   // ---- Toast
-  let toastTimer, toastRun;
+  let toastTimer, toastRun, stays = false;
   const hideToast = () => { $('.toast').hidden = true; $('.toast-text').textContent = ''; };
-  function toast(message, { action, onAction } = {}) {
+  function toast(message, { action, onAction, stay = false } = {}) {
+    if (stays) return;
+    stays = stay;
     clearTimeout(toastTimer);
     $('.toast').hidden = false;
     $('.toast-text').textContent = message;
     const b = $('.toast-action');
     b.hidden = !action; b.textContent = action || '';
     toastRun = onAction;
-    toastTimer = setTimeout(hideToast, action ? 8000 : 5000);
+    if (!stay) toastTimer = setTimeout(hideToast, action ? 8000 : 5000);
   }
 
   // ---- Coaching: one short line at a time, once ever, gone when the person has done the thing
@@ -490,7 +495,7 @@ export function createUI(root, handlers) {
       const key = `${exit.lat.toFixed(1)},${exit.lon.toFixed(1)},${Math.floor(Date.now() / 60000)}`;
       if (key !== sunKey) { sunKey = key; altitude = sun(exit.lat, exit.lon, new Date()).altitude; }
       const state = altitude > 6 ? 'Daylight' : altitude > -0.8 ? 'Low sun' : altitude > -8 ? 'Twilight' : 'Night';
-      text('.air', [state, weather?.label?.toLowerCase(), weather && Number.isFinite(weather.tempC) ? degrees(weather.tempC) : ''].filter(Boolean).join(', '));
+      text('.air', [state, weather && label(weather, altitude > -0.8).toLowerCase(), weather && Number.isFinite(weather.tempC) ? degrees(weather.tempC) : ''].filter(Boolean).join(', '));
       setScale(layers, exit.chordKm, from.name || 'You', place.title);
     }
     put('idle', closed, (v) => $('.depth').classList.toggle('idle', v));
