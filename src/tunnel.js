@@ -63,8 +63,8 @@ vec3 grade(vec3 c) {
 }
 vec3 air(vec3 d, float spread) {
   d.xz = mat2(facing.x, facing.y, -facing.y, facing.x) * d.xz;
-  vec3 a = pano(envA, d, spread) * gainA * tintA, b = pano(envB, d, spread) * gainB * tintB;
-  vec3 c = mix(a, b, envMix); float l = dot(c, vec3(.21, .72, .07)), base = dot(skyLight, vec3(.21, .72, .07));
+  vec3 c = pano(envA, d, spread) * gainA * tintA; if (envMix > 0.) c = mix(c, pano(envB, d, spread) * gainB * tintB, envMix);
+  float l = dot(c, vec3(.21, .72, .07)), base = dot(skyLight, vec3(.21, .72, .07));
   // Which pixels are sky: all of them at sea or over ice, else the blue ones by day and those brighter than the land by night.
   float sky = (water > .5 ? 1. : max(smoothstep(.06, .48, (c.b - c.r) / max(l, .001)) * (1. - night), night * smoothstep(.3, .7, l / max(base, .001)) * smoothstep(.12, .28, d.y))) * smoothstep(-.02, .03, d.y);
   c = mix(c, vec3(1.25, .62, .3) * base * 1.3, lowSun * sky * .7 * exp(-max(d.y, 0.) * 4.5)); // a low sun warms the horizon
@@ -74,15 +74,15 @@ vec3 air(vec3 d, float spread) {
 }
 vec3 sea(vec3 d, float spread, vec3 from) {
   float t = from.y / max(-d.y, .012); vec2 p = from.xz + d.xz * t; float far = smoothstep(3., 160., t);
-  vec2 slope = vec2(0.); float a = .3, f = .42, turn = 0.; int steps = int(mix(15., 5., far));
-  for (int i = 0; i < steps; i++) { vec2 w = vec2(cos(turn), sin(turn)); float x = dot(p, w) * f + time * sqrt(f) * 1.15 + float(i) * 1.7, e = exp(sin(x) - 1.);
-    slope += w * e * cos(x) * a * f; p += w * e * cos(x) * a * .22; a *= .8; f *= 1.27; turn += 2.39996; }
+  vec2 slope = vec2(0.), w = vec2(1., 0.); float a = .3, f = .42; int steps = int(mix(15., 5., far));
+  for (int i = 0; i < steps; i++) { float x = dot(p, w) * f + time * sqrt(f) * 1.15 + float(i) * 1.7, e = exp(sin(x) - 1.);
+    slope += w * e * cos(x) * a * f; p += w * e * cos(x) * a * .22; a *= .8; f *= 1.27; w = mat2(-.737369, .675490, -.675490, -.737369) * w; } // each wave turned by the golden angle
   slope *= mix(.95, .12, far);
   vec3 n = normalize(vec3(-slope.x, 1., -slope.y)), r = reflect(d, n); r.y = abs(r.y) + .05; r = normalize(r);
   float fresnel = .02 + .98 * pow(clamp(1. - dot(-d, n), 0., 1.), 5.); float foam = smoothstep(.62, .95, length(slope)) * (1. - far) * noise(p * 5.) ;
   vec3 deep = vec3(.006, .045, .07) * dot(skyLight, vec3(.45)) + vec3(.01, .11, .11) * skyLight * max(slope.x + .12, 0.) * .5;
   vec3 c = mix(deep, air(r, spread * 3. + 14.), clamp(fresnel, 0., 1.)); c = mix(c, skyLight * .5, foam * .5);
-  return mix(c, air(normalize(vec3(d.x, .05, d.z)), spread + 8.), smoothstep(140., 900., t));
+  return t > 140. ? mix(c, air(normalize(vec3(d.x, .05, d.z)), spread + 8.), smoothstep(140., 900., t)) : c;
 }
 vec3 outside(vec3 d, float spread, vec3 from) {
   if (water > 1.5) return air(normalize(vec3(d.x, d.y < 0. ? d.y - .035 : d.y * .85 + .15, d.z)), spread); // open ice: the shore between snow and sky is skipped
@@ -95,9 +95,10 @@ vec3 feed(vec3 p) { // where a point on the floor shows up in the camera picture
   vec3 q = transpose(look) * (p - eye); vec2 s = q.xy / max(-q.z, .001) / tanFov * .5; return lin(texture(video, clamp((s + shift * .5) * videoFit + .5, .002, .998)).rgb);
 }
 vec3 room3(vec3 d, vec3 p, float r) {
-  vec3 w = toWorld * d; vec3 far = pano(room, w, 1.) * .92; float down = -w.y;
-  if (down < .16) return far;
-  vec2 q = w.xz / down * 1.55; float near = smoothstep(.2, .42, down);
+  vec3 w = toWorld * d, far = vec3(0.); float down = -w.y, near = smoothstep(.2, .42, down);
+  if (near < 1.) far = pano(room, w, 1.) * .92;
+  if (near <= 0.) return far;
+  vec2 q = w.xz / down * 1.55;
   vec2 t = q * .62; vec3 col = lin(texture(wood, t).rgb), rel = texture(woodRelief, t).rgb;
   vec3 n = normalize(vec3((rel.r - .5) * 1.6, 1., (rel.g - .5) * 1.6)), v = -w;
   vec3 refl = reflect(w, n); vec3 irr = pano(room, normalize(vec3(-q.x * .3, 1., -q.y * .3)), 700.) * .55 + pano(room, vec3(.35, .5, -.79), 500.) * .35;
@@ -117,39 +118,49 @@ vec3 wall(vec3 p, vec3 d, float dist, float depth) {
   vec3 px = dFdx(p), py = dFdy(p); vec2 gx = vec2((p.x * px.z - p.z * px.x) / R, px.y), gy = vec2((p.x * py.z - p.z * py.x) / R, py.y);
   vec2 k = vec2(4. / (2. * PI), .62), t = vec2(a + p.y * .21, p.y) * k; gx.x += gx.y * .21; gy.x += gy.y * .21; gx *= k; gy *= k; // twisted, so repeats never line up into rays
   vec3 axisDir = vec3(0., 1., 0.), side = vec3(-sin(a), 0., cos(a)), inward = vec3(-cos(a), 0., -sin(a));
-  float hr = textureGrad(rockRelief, t, gx, gy).b; vec2 slide = vec2(dot(d, side), dot(d, axisDir)) / max(-dot(d, inward), .3) * k * (hr - .5) * -.07; t += slide;
-  // Where one copy of the rock photo meets the next, fade to another copy laid out differently.
-  vec2 t2 = t * vec2(.75, .77) + vec2(.125, .37), edge = min(fract(t), 1. - fract(t)); float second = 1. - smoothstep(.02, .2, min(edge.x, edge.y));
-  vec3 rel = mix(mix(textureGrad(rockRelief, t, gx, gy).rgb, textureGrad(rockRelief, t2, gx, gy).rgb, second), textureGrad(soilRelief, t, gx, gy).rgb, dirt);
-  vec3 base = mix(lin(mix(textureGrad(rock, t, gx, gy).rgb, textureGrad(rock, t2, gx, gy).rgb, second)) * vec3(1.02, .98, .95) * 1.25, lin(textureGrad(soil, t, gx, gy).rgb) * 1.1, dirt);
-  float beds = .86 + .22 * noise(vec2(p.y * 7. + wob * 26., 2.)) + .12 * noise(vec2(p.y * 31. + wob * 60., 5.)); base *= mix(beds, 1., dirt);
-  vec3 n = normalize(inward + side * (rel.r - .5) * 2.1 + axisDir * (rel.g - .5) * 2.1);
-  n = normalize(n + axisDir * .05 * sin(p.y * 74. + a) * (1. - molten)); // the drill's faint spiral
-  float slab = .13, inSlab = 1. - smoothstep(slab - .004, slab + .004, depth);
-  if (inSlab > 0. && isVideo < 2.) { // the cut edge of the floor itself: boards on concrete
-    float ply = step(depth, .045); vec3 cut = mix(vec3(.15, .145, .135) * (.6 + .8 * noise(vec2(a * 60., depth * 260.))), vec3(.36, .2, .1) * (.7 + .5 * noise(vec2(a * 9., depth * 420.))), ply);
-    base = mix(base, cut * .8, inSlab); n = normalize(mix(n, inward, inSlab)); heat *= 1. - inSlab; }
+  vec3 c = vec3(0.);
+  if (molten < 1.) { // rock and soil
+    float hr = textureGrad(rockRelief, t, gx, gy).b; vec2 slide = vec2(dot(d, side), dot(d, axisDir)) / max(-dot(d, inward), .3) * k * (hr - .5) * -.07; t += slide;
+    // Where one copy of the rock photo meets the next, fade to another copy laid out differently.
+    vec2 t2 = t * vec2(.75, .77) + vec2(.125, .37), edge = min(fract(t), 1. - fract(t)); float second = 1. - smoothstep(.02, .2, min(edge.x, edge.y));
+    vec3 rel = vec3(0.), base = vec3(0.);
+    if (dirt < 1.) {
+      rel = textureGrad(rockRelief, t, gx, gy).rgb; base = textureGrad(rock, t, gx, gy).rgb;
+      if (second > 0.) { rel = mix(rel, textureGrad(rockRelief, t2, gx, gy).rgb, second); base = mix(base, textureGrad(rock, t2, gx, gy).rgb, second); }
+      base = lin(base) * vec3(1.02, .98, .95) * 1.25;
+    }
+    if (dirt > 0.) { rel = mix(rel, textureGrad(soilRelief, t, gx, gy).rgb, dirt); base = mix(base, lin(textureGrad(soil, t, gx, gy).rgb) * 1.1, dirt); }
+    float beds = .86 + .22 * noise(vec2(p.y * 7. + wob * 26., 2.)) + .12 * noise(vec2(p.y * 31. + wob * 60., 5.)); base *= mix(beds, 1., dirt);
+    vec3 n = normalize(inward + side * (rel.r - .5) * 2.1 + axisDir * (rel.g - .5) * 2.1);
+    n = normalize(n + axisDir * .05 * sin(p.y * 74. + a) * (1. - molten)); // the drill's faint spiral
+    float slab = .13, inSlab = 1. - smoothstep(slab - .004, slab + .004, depth);
+    if (inSlab > 0. && isVideo < 2.) { // the cut edge of the floor itself: boards on concrete
+      float ply = step(depth, .045); vec3 cut = mix(vec3(.15, .145, .135) * (.6 + .8 * noise(vec2(a * 60., depth * 260.))), vec3(.36, .2, .1) * (.7 + .5 * noise(vec2(a * 9., depth * 420.))), ply);
+      base = mix(base, cut * .8, inSlab); n = normalize(mix(n, inward, inSlab)); heat *= 1. - inSlab; }
 
-  float fall0 = 1. / (1. + depth * depth * 2.6), fall1 = 1. / (1. + pow(max(len - p.y, 0.), 2.) * 2.2);
-  vec3 up = normalize(vec3(-p.x * .7, -1., -p.z * .7)), on = normalize(vec3(-p.x * .7, 1., -p.z * .7));
-  vec3 light = roomLight * fall0 * (.32 + 1.15 * max(dot(n, up), 0.)) + skyLight * fall1 * (.25 + 1.1 * max(dot(n, on), 0.));
-  float ahead = texture(strata, vec2(min(s + .5 / len, 1.), .5)).r, back = texture(strata, vec2(max(s - .5 / len, 0.), .5)).r;
-  light += incandescent(ahead) * .1 * (.4 + max(dot(n, on), 0.)) + incandescent(back) * .1 * (.4 + max(dot(n, up), 0.));
-  float ao = .45 + .55 * smoothstep(.1, .75, rel.b); vec3 c = base * mix(vec3(1.), vec3(.32, .27, .25), smoothstep(.1, .5, heat)) * light * ao;
-  // Heat shows first in the cracks, then the whole face glows, then it flows.
-  float patch0 = noise(round0 * 1.5 + p.y * vec2(1.3, -.9) + 20.), crack = textureGrad(crackRelief, vec2(t.x, t.y * .8) + rel.rg * .05, gx, gy).b;
-  float seam = exp(-crack * mix(11., 4.5, patch0 * heat)) * smoothstep(.75 - heat * .9, 1.1 - heat * .6, patch0 + .35 * (1. - rel.b) + .15);
-  float pulse = .85 + .3 * noise(round0 * 1.7 + vec2(p.y * .8 - time * .12));
-  vec3 stone = incandescent(min(heat + .2 * seam, .78)) * seam * 2.6 * smoothstep(.1, .4, heat) + incandescent(heat) * smoothstep(.2, .8, heat) * (.08 + 1.5 * pow(1. - rel.b, 2.2)) * (.35 + 1.1 * patch0) * pulse;
-  vec2 m = vec2(cos(a) * 1.6 + sin(a) * 1.1, sin(a) * 1.6) * 1.3 + vec2(p.y * .5, p.y * 1.7); float tt = time * .07;
-  vec2 warp = vec2(fbm(m + tt), fbm(m + 5.2 - tt)), flowAt = m * 1.5 + warp * 2.4 + vec2(tt, -tt * 1.7);
-  float swell = fbm(flowAt), ripple = fbm(flowAt * 4.2 + warp * 3.), slopeX = fbm(flowAt * 4.2 + warp * 3. + vec2(.09, .05)) - ripple, calm = smoothstep(5., 26., dist);
-  ripple = mix(ripple, .47, calm); slopeX *= 1. - calm; // no glitter in the distance
-  // Temperature varies smoothly from skin to melt; the ripples lean toward or away from the light of the hotter metal ahead.
-  float melt = clamp(heat - .02 - .62 * smoothstep(.24, .78, swell) * (1.15 - heat) * 2.2 - .3 * (ripple - .47), .16, 1.);
-  vec3 liquid = incandescent(melt) * (.62 + .9 * (1. - smoothstep(.3, .62, ripple))) * (1. + slopeX * 7.);
-  liquid += incandescent(min(heat + .1, 1.)) * pow(clamp(.5 + slopeX * 6., 0., 1.), 6.) * .7; liquid *= mix(.68, .52, through); // an exposure a camera would choose
-  c = mix(c + stone, liquid, molten);
+    float fall0 = 1. / (1. + depth * depth * 2.6), fall1 = 1. / (1. + pow(max(len - p.y, 0.), 2.) * 2.2);
+    vec3 up = normalize(vec3(-p.x * .7, -1., -p.z * .7)), on = normalize(vec3(-p.x * .7, 1., -p.z * .7));
+    vec3 light = roomLight * fall0 * (.32 + 1.15 * max(dot(n, up), 0.)) + skyLight * fall1 * (.25 + 1.1 * max(dot(n, on), 0.));
+    float ahead = textureLod(strata, vec2(min(s + .5 / len, 1.), .5), 0.).r, back = textureLod(strata, vec2(max(s - .5 / len, 0.), .5), 0.).r;
+    light += incandescent(ahead) * .1 * (.4 + max(dot(n, on), 0.)) + incandescent(back) * .1 * (.4 + max(dot(n, up), 0.));
+    float ao = .45 + .55 * smoothstep(.1, .75, rel.b); c = base * mix(vec3(1.), vec3(.32, .27, .25), smoothstep(.1, .5, heat)) * light * ao;
+    if (heat > .1) { // heat shows first in the cracks, then the whole face glows, then it flows
+      float patch0 = noise(round0 * 1.5 + p.y * vec2(1.3, -.9) + 20.), crack = textureGrad(crackRelief, vec2(t.x, t.y * .8) + rel.rg * .05, gx, gy).b;
+      float seam = exp(-crack * mix(11., 4.5, patch0 * heat)) * smoothstep(.75 - heat * .9, 1.1 - heat * .6, patch0 + .35 * (1. - rel.b) + .15);
+      float pulse = .85 + .3 * noise(round0 * 1.7 + vec2(p.y * .8 - time * .12));
+      c += incandescent(min(heat + .2 * seam, .78)) * seam * 2.6 * smoothstep(.1, .4, heat) + incandescent(heat) * smoothstep(.2, .8, heat) * (.08 + 1.5 * pow(1. - rel.b, 2.2)) * (.35 + 1.1 * patch0) * pulse; }
+  }
+  if (molten > 0.) {
+    vec2 m = vec2(cos(a) * 1.6 + sin(a) * 1.1, sin(a) * 1.6) * 1.3 + vec2(p.y * .5, p.y * 1.7); float tt = time * .07;
+    vec2 warp = vec2(fbm(m + tt), fbm(m + 5.2 - tt)), flowAt = m * 1.5 + warp * 2.4 + vec2(tt, -tt * 1.7);
+    float swell = fbm(flowAt), ripple = .47, slopeX = 0., calm = smoothstep(5., 26., dist);
+    if (calm < 1.) { vec2 at = flowAt * 4.2 + warp * 3.; float near = fbm(at); slopeX = (fbm(at + vec2(.09, .05)) - near) * (1. - calm); ripple = mix(near, .47, calm); } // no glitter in the distance
+    // Temperature varies smoothly from skin to melt; the ripples lean toward or away from the light of the hotter metal ahead.
+    float melt = clamp(heat - .02 - .62 * smoothstep(.24, .78, swell) * (1.15 - heat) * 2.2 - .3 * (ripple - .47), .16, 1.);
+    vec3 liquid = incandescent(melt) * (.62 + .9 * (1. - smoothstep(.3, .62, ripple))) * (1. + slopeX * 7.);
+    liquid += incandescent(min(heat + .1, 1.)) * pow(clamp(.5 + slopeX * 6., 0., 1.), 6.) * .7; liquid *= mix(.68, .52, through); // an exposure a camera would choose
+    c = mix(c, liquid, molten);
+  }
   // Glowing haze between you and the wall
   float haze = 1. - exp(-dist * mix(.045, .02, smoothstep(5., 60., len))); return mix(c, hot * .5, haze * .4 * glow);
 }
