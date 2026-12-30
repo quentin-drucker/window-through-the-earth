@@ -289,6 +289,8 @@ export function createUI(root, handlers) {
   const clearFind = cityField($('#f-city'), (p) => { learned('find'); dialogs.find.close(); call('onFind', p); });
   dialogs.find.addEventListener('close', clearFind);
 
+  visualViewport?.addEventListener('resize', () => root.style.setProperty('--seen', `${visualViewport.height}px`));
+
   // ---- Settings
   function showSettings() {
     root.dataset.motion = settings.motion;
@@ -348,16 +350,18 @@ export function createUI(root, handlers) {
   });
 
   // ---- Toast
-  let toastTimer, toastRun;
+  let toastTimer, toastRun, stays = false;
   const hideToast = () => { $('.toast').hidden = true; $('.toast-text').textContent = ''; };
-  function toast(message, { action, onAction } = {}) {
+  function toast(message, { action, onAction, stay = false } = {}) {
+    if (stays) return;
+    stays = stay;
     clearTimeout(toastTimer);
     $('.toast').hidden = false;
     $('.toast-text').textContent = message;
     const b = $('.toast-action');
     b.hidden = !action; b.textContent = action || '';
     toastRun = onAction;
-    toastTimer = setTimeout(hideToast, action ? 8000 : 5000);
+    if (!stay) toastTimer = setTimeout(hideToast, action ? 8000 : 5000);
   }
 
   // ---- Coaching: one short line at a time, once ever, gone when the person has done the thing
