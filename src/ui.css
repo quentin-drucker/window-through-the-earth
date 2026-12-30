@@ -3,7 +3,7 @@
 /* Plates sit flush against the edges of the screen, like the mask of an eyepiece, and leave the shaft clear. */
 #ui {
   --side: clamp(204px, calc((100vw - var(--bore)) / 2 - 18px), 324px);
-  position: fixed; inset: 0; z-index: 5; pointer-events: none; overflow: hidden;
+  position: fixed; inset: 0; z-index: 5; pointer-events: none; overflow: clip;
   display: grid; grid-template: auto 1fr auto / var(--side) 1fr min(var(--side), 212px);
   color: var(--bone); font: 400 16px/1.35 'Archivo Variable', Arial, sans-serif; font-variant-numeric: tabular-nums;
   -webkit-font-smoothing: antialiased;
@@ -151,7 +151,7 @@
 #ui .find .field { margin-top: 14px; }
 #ui .find label { margin-bottom: 14px; color: var(--dim); }
 #ui .find input { min-height: 56px; font-size: 22px; }
-#ui .find [role=listbox] { max-height: min(368px, 100dvh - 240px); }
+#ui .find [role=listbox] { max-height: min(368px, var(--seen, 100dvh) - 300px); } /* --seen: what the on-screen keyboard leaves */
 
 #ui .settings { width: min(400px, 100vw - 32px); height: 100dvh; margin: 0 0 0 auto; }
 #ui .settings .scroll { max-height: 100dvh; height: 100%; padding: max(26px, env(safe-area-inset-top)) max(30px, env(safe-area-inset-right)) 30px 30px; }
@@ -191,8 +191,10 @@
   #ui .rail .fall { min-width: 200px; padding: 0 18px; font-size: 21px; }
 }
 
+@media (max-height: 640px) { #ui[data-mode=there] .aim { display: none; } }
+
 /* Upright: the far side across the top, the line laid flat above the controls */
-@media (max-aspect-ratio: 1/1), (max-width: 640px) {
+@media (max-aspect-ratio: 1/1), (max-width: 640px) and (min-height: 521px) {
   #ui { grid-template: auto 1fr auto auto / 100%; }
   #ui .here { grid-area: 1 / 1; display: grid; grid-template-columns: minmax(96px, 28vw) 1fr; gap: 0 14px; align-items: start; padding: max(10px, env(safe-area-inset-top)) 14px 10px 10px; }
   #ui .facts { display: contents; }
@@ -237,21 +239,22 @@
   #ui .aside .plain { font-size: 15px; }
   #ui .help .scroll { display: block; padding: 24px 22px; }
   #ui .help .wide { margin: 10px 0 0; font-size: 17px; }
+  #ui .help :is(th, td) { white-space: normal; }
   #ui .help section { margin-top: 26px; }
   #ui .big .scroll { padding: max(20px, env(safe-area-inset-top)) 20px; }
   #ui .big :is(h2, .big-status) { max-width: 78vw; }
   #ui [data-host=big] { inset: 110px 0 0; }
   #ui .find { margin-top: 16px; }
   #ui .find .scroll { padding: 24px 22px; }
-  #ui .find [role=listbox] { max-height: calc(100dvh - 270px); }
+  #ui .find [role=listbox] { max-height: calc(var(--seen, 100dvh) - 200px); }
 }
 
 /* On its side: a plate at each end, the shaft between them */
-@media (max-height: 520px) and (min-aspect-ratio: 1/1) {
+@media (max-height: 520px) and (min-aspect-ratio: 1001/1000) {
   #ui { --side: calc((100vw - var(--bore)) / 2 - 10px); grid-template: auto 1fr auto / var(--side) 1fr var(--side); font-size: 15px; line-height: 1.25; }
-  #ui .here { grid-area: 1 / 1 / -1 / 2; align-self: stretch; padding: 8px 14px 8px max(14px, env(safe-area-inset-left)); }
+  #ui .here { grid-area: 1 / 1 / -1 / 2; align-self: stretch; overflow: hidden auto; scrollbar-width: none; padding: 8px 14px 8px max(14px, env(safe-area-inset-left)); }
   #ui [data-host=small] { width: min(140px, 35dvh); margin: 6px 0 14px; }
-  #ui .enlarge { position: absolute; left: -48px; bottom: -6px; margin: 0; padding: 14px; }
+  #ui .enlarge { position: absolute; left: max(-48px, (min(140px, 35dvh) - var(--side)) / 2); bottom: -6px; margin: 0; padding: 14px; }
   #ui .enlarge span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   #ui .name { --size: 28px; --cap: 36px; height: 41px; }
   #ui .where { padding-bottom: 6px; font-size: 14px; line-height: 1.2; min-height: 2.9em; }
@@ -261,9 +264,11 @@
   #ui .photo { margin-top: 6px; padding-top: 6px; line-height: 1.2; }
   #ui .depth { grid-area: 1 / 3 / 3 / 4; padding: 10px max(14px, env(safe-area-inset-right)) 4px 0; }
   #ui .scale { margin: 6px 0; }
-  #ui .rail { grid-area: 3 / 3; justify-self: stretch; display: grid; grid-template-columns: 1.3fr 1fr; padding: 4px max(12px, env(safe-area-inset-right)) max(2px, env(safe-area-inset-bottom)) 12px; }
-  #ui .rail button { min-width: 0; min-height: 44px; padding: 0 4px; font-size: 15px; }
-  #ui .rail .fall { grid-area: 1 / 1 / 2 / -1; min-height: 50px; margin: 0; font-size: 21px; }
+  #ui[data-mode=there] [data-host=small] { width: min(140px, 18dvh); margin: 6px 0 8px; }
+  #ui[data-mode=there] .where { min-height: 0; }
+  #ui .rail { grid-area: 3 / 3; justify-self: stretch; display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr); padding: 4px max(12px, env(safe-area-inset-right)) max(2px, env(safe-area-inset-bottom)) 12px; }
+  #ui .rail button { min-width: 0; min-height: 44px; padding: 0 2px; font-size: min(15px, var(--side) * .077); }
+  #ui .rail .fall { grid-area: 1 / 1 / 2 / -1; min-width: 0; min-height: 50px; margin: 0; padding: 0 4px; font-size: min(21px, var(--side) * .1); }
   #ui .slot { max-width: calc(100vw - 2 * var(--side)); }
   #ui .slot > div { min-height: 44px; padding: 0 12px; font-size: 15px; gap: 10px; }
   #ui .pointer { transform: rotate(var(--a, 0deg)) translateX(calc(var(--bore) / 2 - 14px)); }
@@ -277,13 +282,26 @@
   #ui .aside { margin-top: 2px; }
   #ui .find { margin-top: 8px; }
   #ui .find .scroll { padding: 16px 20px; }
-  #ui .find [role=listbox] { max-height: calc(100dvh - 190px); }
+  #ui .find [role=listbox] { max-height: max(92px, var(--seen, 100dvh) - 190px); }
   #ui .flag { padding: 6px 20px 6px 10px; }
   #ui .flag b { font-size: 19px; }
   #ui .big .big-status { max-width: 170px; font-size: 14px; }
   #ui .big h2 { max-width: 190px; font-size: 24px; padding: 0; }
 }
+@media (max-width: 740px) and (max-height: 520px) and (min-aspect-ratio: 1001/1000) {
+  #ui .end { gap: 6px; font-size: 13px; padding-left: 10px; }
+  #ui .end b { font-stretch: 76%; }
+  #ui .seg { left: 54px; width: 18px; }
+  #ui .seg > span { left: 24px; font-size: 13px; }
+  #ui .seg b { font-stretch: 70%; }
+  #ui .tick { left: 46px; }
+  #ui .tick.major { left: 38px; }
+  #ui .tick span { font-size: 12px; }
+  #ui .flag { right: calc(100% - 34px); }
+  #ui .help :is(th, td) { white-space: normal; }
+}
 @media (max-width: 350px) {
+  #ui .rail button:not(.fall) { padding: 0; font-size: 14px; font-stretch: 84%; }
   #ui .here { padding-top: 6px; padding-bottom: 6px; }
   #ui .day { white-space: nowrap; font-stretch: 84%; }
   #ui .help :is(th, td) { font-size: 14px; }
